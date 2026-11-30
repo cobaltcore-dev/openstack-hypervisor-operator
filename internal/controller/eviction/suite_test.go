@@ -18,66 +18,20 @@ limitations under the License.
 package eviction
 
 import (
-	"fmt"
-	"path/filepath"
-	"runtime"
 	"testing"
 
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
-
-	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	k8sclient "sigs.k8s.io/controller-runtime/pkg/client"
 
-	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/testenv"
 )
 
-// The eviction controller reads and writes Hypervisor/Eviction resources
-// against a real API server, so its tests run under envtest. This file owns the
-// suite runner and the environment bootstrap; controller_test.go holds the
-// specs. These tests use Ginkgo - see http://onsi.github.io/ginkgo/.
-
-var cfg *rest.Config
-var k8sClient client.Client
-var testEnv *envtest.Environment
+var (
+	k8sClient k8sclient.Client
+	cfg       *rest.Config
+)
 
 func TestEviction(t *testing.T) {
-	RegisterFailHandler(Fail)
-	RunSpecs(t, "Eviction Controller Suite")
+	testenv.Bind(&k8sClient, &cfg)
+	testenv.RunSuite(t, "eviction")
 }
-
-var _ = BeforeSuite(func() {
-	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
-
-	By("bootstrapping test environment")
-	testEnv = &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "..", "charts", "openstack-hypervisor-operator", "crds")},
-		ErrorIfCRDPathMissing: true,
-
-		// Only used when KUBEBUILDER_ASSETS is not set (e.g. running the test
-		// directly instead of via `make test`).
-		BinaryAssetsDirectory: filepath.Join("..", "..", "..", "bin", "k8s",
-			fmt.Sprintf("1.31.0-%s-%s", runtime.GOOS, runtime.GOARCH)),
-	}
-
-	var err error
-	cfg, err = testEnv.Start()
-	Expect(err).NotTo(HaveOccurred())
-	Expect(cfg).NotTo(BeNil())
-
-	err = kvmv1.AddToScheme(scheme.Scheme)
-	Expect(err).NotTo(HaveOccurred())
-
-	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})
-	Expect(err).NotTo(HaveOccurred())
-	Expect(k8sClient).NotTo(BeNil())
-})
-
-var _ = AfterSuite(func() {
-	By("tearing down the test environment")
-	Expect(testEnv.Stop()).To(Succeed())
-})
