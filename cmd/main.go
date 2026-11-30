@@ -27,6 +27,7 @@ import (
 	gruntime "runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sapcc/go-api-declarations/bininfo"
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -89,6 +90,7 @@ func main() {
 	var certificateIssuerName string
 	var certificateInterfaceIncludeRegex string
 	var certificateInterfaceExcludeRegex string
+	var onboardingTimeout time.Duration
 
 	flag.BoolVar(&version, "version", false,
 		"Print the version and exit.")
@@ -115,6 +117,9 @@ func main() {
 	flag.StringVar(&evictionTraitConcurrencyFlag, "eviction-trait-concurrency", "",
 		"Comma-separated TRAIT=N overrides for per-host migration concurrency, e.g. "+
 			"CUSTOM_HANA_EXCLUSIVE_HOST=1,CUSTOM_FOO=2. The lowest matching trait limit wins.")
+
+	flag.DurationVar(&onboardingTimeout, "onboarding-timeout", time.Hour,
+		"Maximum duration an onboarding attempt may stay in progress before the Node is deleted to trigger replacement. 0 disables the timeout.")
 
 	flag.StringVar(&certificateNamespace, "certificate-namespace", "monsoon3", "The namespace for the certificates. ")
 	flag.StringVar(&certificateIssuerName, "certificate-issuer-name", "nova-hypervisor-agents-ca-issuer",
@@ -172,6 +177,11 @@ func main() {
 
 	if global.EvictionConcurrency < 1 {
 		setupLog.Error(errors.New("--eviction-concurrency must be >= 1"), "invalid configuration")
+		os.Exit(1)
+	}
+
+	if onboardingTimeout < 0 {
+		setupLog.Error(errors.New("--onboarding-timeout must be >= 0"), "invalid configuration")
 		os.Exit(1)
 	}
 
@@ -372,8 +382,9 @@ func main() {
 	}
 
 	if err = (&controller.GardenerNodeLifecycleController{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:            mgr.GetClient(),
+		Scheme:            mgr.GetScheme(),
+		OnboardingTimeout: onboardingTimeout,
 	}).SetupWithManager(mgr, certificateNamespace); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Maintenance")
 		os.Exit(1)

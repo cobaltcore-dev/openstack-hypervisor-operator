@@ -12,6 +12,7 @@ controllerManager:
     - --agent-namespaces=$(AGENT_NAMESPACES)
     - --eviction-concurrency=$(EVICTION_CONCURRENCY)
     - --eviction-trait-concurrency=$(EVICTION_TRAIT_CONCURRENCY)
+    - --onboarding-timeout=$(ONBOARDING_TIMEOUT)
     containerSecurityContext:
       allowPrivilegeEscalation: false
       capabilities:
@@ -32,6 +33,9 @@ controllerManager:
       # Optional comma-separated TRAIT=N overrides for per-host migration concurrency.
       # The lowest matching trait limit wins, e.g. "CUSTOM_HANA_EXCLUSIVE_HOST=1,CUSTOM_FOO=2".
       evictionTraitConcurrency: ""
+      # Maximum duration an onboarding attempt may stay in progress before the Node is
+      # deleted to trigger replacement; 0 disables the timeout.
+      onboardingTimeout: "1h"
       osAuthUrl: ""
       osProjectDomainName: ""
       osProjectName: ""

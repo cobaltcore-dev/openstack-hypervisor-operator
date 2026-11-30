@@ -144,7 +144,9 @@ func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request)
 		// Only evaluate after VM eviction; a spurious True on a fresh node
 		// (agents not yet scheduled) would be misleading.
 		var statusRequeueAfter time.Duration
-		if hypervisor.Spec.Maintenance == kvmv1.MaintenanceTermination &&
+		offboarding := hypervisor.Spec.Maintenance == kvmv1.MaintenanceTermination ||
+			hypervisor.Spec.Maintenance == kvmv1.MaintenanceAuto
+		if offboarding &&
 			meta.IsStatusConditionFalse(hypervisor.Status.Conditions, kvmv1.ConditionTypeEvicting) &&
 			nodeHasOffboardingTaint(node) {
 			cond, err := hv.computeAgentPodsEvictedCondition(ctx, log, node.Name)
@@ -156,6 +158,10 @@ func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request)
 				// No pod watch — rely on periodic requeue.
 				statusRequeueAfter = defaultPollTime
 			}
+		}
+		if !offboarding && meta.FindStatusCondition(hypervisor.Status.Conditions, kvmv1.ConditionTypeAgentPodsEvicted) != nil {
+			// Do not let a stale True authorize the next offboarding round.
+			meta.RemoveStatusCondition(&hypervisor.Status.Conditions, kvmv1.ConditionTypeAgentPodsEvicted)
 		}
 
 		if !equality.Semantic.DeepEqual(hypervisor, statusBase) {
@@ -171,6 +177,8 @@ func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request)
 				}
 				if agentPodsCondition != nil {
 					meta.SetStatusCondition(&h.Status.Conditions, *agentPodsCondition)
+				} else {
+					meta.RemoveStatusCondition(&h.Status.Conditions, kvmv1.ConditionTypeAgentPodsEvicted)
 				}
 			}); err != nil {
 				return ctrl.Result{}, err

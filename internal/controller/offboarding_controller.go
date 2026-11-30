@@ -67,8 +67,19 @@ func (r *HypervisorOffboardingReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, k8sclient.IgnoreNotFound(err)
 	}
 
-	if !hv.Spec.LifecycleEnabled || hv.Spec.Maintenance != kvmv1.MaintenanceTermination {
+	if !hv.Spec.LifecycleEnabled {
 		return ctrl.Result{}, nil
+	}
+
+	if hv.Spec.Maintenance != kvmv1.MaintenanceTermination && hv.Spec.Maintenance != kvmv1.MaintenanceAuto {
+		// Drop the Offboarded condition this controller owns so a host that
+		// left offboarding does not look gone.
+		if meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOffboarded) == nil {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, r.Status().Apply(ctx,
+			apiv1.Hypervisor(hv.Name).WithStatus(apiv1.HypervisorStatus()),
+			k8sclient.ForceOwnership, k8sclient.FieldOwner(OffboardingControllerName))
 	}
 
 	// Check if offboarding has already started or completed

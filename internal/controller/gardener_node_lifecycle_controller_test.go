@@ -19,12 +19,14 @@ package controller
 
 import (
 	"fmt"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -206,6 +208,31 @@ var _ = Describe("Gardener Maintenance Controller", func() {
 		})
 	})
 
+	Context("When the host is offboarded during auto maintenance", func() {
+		BeforeEach(func(ctx SpecContext) {
+			hypervisor := &kvmv1.Hypervisor{}
+			Expect(k8sClient.Get(ctx, name, hypervisor)).To(Succeed())
+			hypervisor.Spec.Maintenance = kvmv1.MaintenanceAuto
+			Expect(k8sClient.Update(ctx, hypervisor)).To(Succeed())
+			meta.SetStatusCondition(&hypervisor.Status.Conditions, metav1.Condition{
+				Type:    kvmv1.ConditionTypeOffboarded,
+				Status:  metav1.ConditionTrue,
+				Reason:  "Offboarded",
+				Message: "Offboarding successful",
+			})
+			Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
+		})
+
+		It("should unblock evictions without requiring a HaEnabled condition", func(ctx SpecContext) {
+			_, err := controller.Reconcile(ctx, reconcileReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			pdb := &policyv1.PodDisruptionBudget{}
+			Expect(k8sClient.Get(ctx, maintenanceName, pdb)).To(Succeed())
+			Expect(pdb.Spec.MinAvailable).To(HaveField("IntVal", BeNumerically("==", int32(0))))
+		})
+	})
+
 	Context("Offboarding taint", func() {
 		findOffboardingTaint := func(node *corev1.Node) *corev1.Taint {
 			for i := range node.Spec.Taints {
@@ -261,6 +288,52 @@ var _ = Describe("Gardener Maintenance Controller", func() {
 					}
 				}
 				Expect(count).To(Equal(1))
+			})
+		})
+
+		When("the hypervisor is in auto maintenance and the VMs have been evicted", func() {
+			BeforeEach(func(ctx SpecContext) {
+				hypervisor := &kvmv1.Hypervisor{}
+				Expect(k8sClient.Get(ctx, name, hypervisor)).To(Succeed())
+				hypervisor.Spec.Maintenance = kvmv1.MaintenanceAuto
+				Expect(k8sClient.Update(ctx, hypervisor)).To(Succeed())
+
+				meta.SetStatusCondition(&hypervisor.Status.Conditions, metav1.Condition{
+					Type:    kvmv1.ConditionTypeEvicting,
+					Status:  metav1.ConditionFalse,
+					Reason:  "Succeeded",
+					Message: "All VMs evicted",
+				})
+				Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
+			})
+
+			It("should apply the offboarding NoExecute taint to the node", func(ctx SpecContext) {
+				_, err := controller.Reconcile(ctx, reconcileReq)
+				Expect(err).NotTo(HaveOccurred())
+
+				node := &corev1.Node{}
+				Expect(k8sClient.Get(ctx, name, node)).To(Succeed())
+				Expect(findOffboardingTaint(node)).NotTo(BeNil())
+			})
+		})
+
+		When("maintenance is unset and the node still carries the offboarding taint", func() {
+			BeforeEach(func(ctx SpecContext) {
+				node := &corev1.Node{}
+				Expect(k8sClient.Get(ctx, name, node)).To(Succeed())
+				node.Spec.Taints = append(node.Spec.Taints,
+					corev1.Taint{Key: taintKeyOffboarding, Effect: corev1.TaintEffectNoExecute},
+				)
+				Expect(k8sClient.Update(ctx, node)).To(Succeed())
+			})
+
+			It("should remove the offboarding taint so the agents can return", func(ctx SpecContext) {
+				_, err := controller.Reconcile(ctx, reconcileReq)
+				Expect(err).NotTo(HaveOccurred())
+
+				node := &corev1.Node{}
+				Expect(k8sClient.Get(ctx, name, node)).To(Succeed())
+				Expect(findOffboardingTaint(node)).To(BeNil())
 			})
 		})
 	})
@@ -336,5 +409,73 @@ var _ = Describe("Gardener Maintenance Controller", func() {
 				false,
 			),
 		)
+	})
+
+	Context("Onboarding timeout", func() {
+		const timeoutNodeName = "node-onboarding-timeout"
+		timeoutName := types.NamespacedName{Name: timeoutNodeName}
+		timeoutReq := ctrl.Request{NamespacedName: timeoutName}
+
+		BeforeEach(func(ctx SpecContext) {
+			controller.OnboardingTimeout = time.Hour
+
+			node := &corev1.Node{Name: timeoutNodeName}
+			Expect(k8sClient.Create(ctx, node)).To(Succeed())
+			DeferCleanup(func(ctx SpecContext) {
+				Expect(k8sclient.IgnoreNotFound(k8sClient.Delete(ctx, node))).To(Succeed())
+			})
+
+			hypervisor := &kvmv1.Hypervisor{
+				Name: timeoutNodeName,
+				Spec: kvmv1.HypervisorSpec{LifecycleEnabled: true},
+			}
+			Expect(k8sClient.Create(ctx, hypervisor)).To(Succeed())
+			DeferCleanup(func(ctx SpecContext) {
+				Expect(k8sclient.IgnoreNotFound(k8sClient.Delete(ctx, hypervisor))).To(Succeed())
+			})
+		})
+
+		It("deletes the node when the onboarding attempt exceeds the timeout", func(ctx SpecContext) {
+			hypervisor := &kvmv1.Hypervisor{}
+			Expect(k8sClient.Get(ctx, timeoutName, hypervisor)).To(Succeed())
+			meta.SetStatusCondition(&hypervisor.Status.Conditions, metav1.Condition{
+				Type:               kvmv1.ConditionTypeOnboarding,
+				Status:             metav1.ConditionTrue,
+				Reason:             kvmv1.ConditionReasonInitial,
+				Message:            "Initial onboarding",
+				LastTransitionTime: metav1.NewTime(time.Now().Add(-2 * time.Hour)),
+			})
+			Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
+
+			_, err := controller.Reconcile(ctx, timeoutReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			node := &corev1.Node{}
+			err = k8sClient.Get(ctx, timeoutName, node)
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(),
+				"the stuck node must be deleted so Gardener replaces it")
+		})
+
+		It("does not delete the node within the timeout and requeues before it", func(ctx SpecContext) {
+			hypervisor := &kvmv1.Hypervisor{}
+			Expect(k8sClient.Get(ctx, timeoutName, hypervisor)).To(Succeed())
+			meta.SetStatusCondition(&hypervisor.Status.Conditions, metav1.Condition{
+				Type:               kvmv1.ConditionTypeOnboarding,
+				Status:             metav1.ConditionTrue,
+				Reason:             kvmv1.ConditionReasonInitial,
+				Message:            "Initial onboarding",
+				LastTransitionTime: metav1.NewTime(time.Now().Add(-20 * time.Minute)),
+			})
+			Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
+
+			result, err := controller.Reconcile(ctx, timeoutReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			node := &corev1.Node{}
+			Expect(k8sClient.Get(ctx, timeoutName, node)).To(Succeed())
+			Expect(node.DeletionTimestamp.IsZero()).To(BeTrue())
+			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+			Expect(result.RequeueAfter).To(BeNumerically("<=", time.Hour))
+		})
 	})
 })
