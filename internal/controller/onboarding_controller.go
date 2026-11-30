@@ -123,9 +123,37 @@ func (r *OnboardingController) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, r.abortOnboarding(ctx, hv, computeHost, "Aborted due to LifecycleEnabled being false", statusCfg, apply)
 	}
 
-	// check if hv is terminating
-	if hv.Spec.Maintenance == kvmv1.MaintenanceTermination {
-		return ctrl.Result{}, r.abortOnboarding(ctx, hv, computeHost, "Aborted due to MaintenanceTermination", statusCfg, apply)
+	// check if hv is terminating or in auto maintenance
+	if hv.Spec.Maintenance == kvmv1.MaintenanceTermination ||
+		hv.Spec.Maintenance == kvmv1.MaintenanceAuto {
+		if meta.IsStatusConditionTrue(hv.Status.Conditions, kvmv1.ConditionTypeOffboarded) {
+			// kvm-ha-service checks Onboarding before Status.Evicted, so clearing it
+			// while HaEnabled is True would skip disabling the host in its DB:
+			// https://github.com/cobaltcore-dev/kvm-ha-service/blob/28e3a129211240a0701ad7d737fc760d3cf1f021/internal/controller/hypervisor/controller.go#L38-L85
+			if meta.IsStatusConditionTrue(hv.Status.Conditions, kvmv1.ConditionTypeHaEnabled) {
+				return ctrl.Result{}, nil
+			}
+			if meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding) == nil &&
+				hv.Status.HypervisorID == "" && hv.Status.ServiceID == "" {
+				return ctrl.Result{}, nil
+			}
+			statusCfg.WithHypervisorID("").WithServiceID("")
+			statusCfg.Conditions = nil
+			return ctrl.Result{}, apply()
+		}
+		message := "Aborted due to MaintenanceTermination"
+		if hv.Spec.Maintenance == kvmv1.MaintenanceAuto {
+			message = "Aborted due to " + hv.Spec.Maintenance
+		}
+		return ctrl.Result{}, r.abortOnboarding(ctx, hv, computeHost, message, statusCfg, apply)
+	}
+
+	// Wait for offboarding and eviction state to clear after maintenance is unset
+	// before setting Onboarding=True, which would otherwise make
+	// HypervisorMaintenanceController skip clearing Status.Evicted.
+	if meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOffboarded) != nil ||
+		hv.Status.Evicted {
+		return ctrl.Result{}, nil
 	}
 
 	// We bail here out, because the openstack api is not the best to poll

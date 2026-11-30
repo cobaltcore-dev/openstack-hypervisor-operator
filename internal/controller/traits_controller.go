@@ -78,7 +78,8 @@ func (tc *TraitsController) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{RequeueAfter: defaultPollTime}, nil
 	}
 
-	if hv.Spec.Maintenance == kvmv1.MaintenanceTermination {
+	if hv.Spec.Maintenance == kvmv1.MaintenanceTermination ||
+		hv.Spec.Maintenance == kvmv1.MaintenanceAuto {
 		return ctrl.Result{}, nil
 	}
 

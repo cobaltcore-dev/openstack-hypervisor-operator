@@ -21,11 +21,13 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	apps1ac "k8s.io/client-go/applyconfigurations/apps/v1"
@@ -48,6 +50,11 @@ type GardenerNodeLifecycleController struct {
 	k8sclient.Client
 	Scheme    *runtime.Scheme
 	namespace string
+
+	// OnboardingTimeout bounds how long an onboarding attempt may stay in
+	// progress before the Node is deleted to trigger replacement. Zero
+	// disables the timeout.
+	OnboardingTimeout time.Duration
 }
 
 const (
@@ -59,7 +66,7 @@ const (
 // The counter-side in gardener is here:
 // https://github.com/gardener/machine-controller-manager/blob/rel-v0.56/pkg/util/provider/machinecontroller/machine.go#L646
 
-// +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch;patch;update;watch
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=delete;get;list;watch;patch;update;watch
 // +kubebuilder:rbac:groups="apps",resources=deployments,verbs=create;delete;get;list;patch;update;watch
 // +kubebuilder:rbac:groups="policy",resources=poddisruptionbudgets,verbs=create;delete;get;list;patch;update;watch
 
@@ -88,12 +95,23 @@ func (r *GardenerNodeLifecycleController) Reconcile(ctx context.Context, req ctr
 	}
 
 	// Apply the offboarding taint once VMs are gone; gate on Evicting=False
-	// to avoid racing with live-migration.
-	if hv.Spec.Maintenance == kvmv1.MaintenanceTermination &&
+	// to avoid racing with live-migration. Remove it again once neither
+	// termination nor auto maintenance is active.
+	if (hv.Spec.Maintenance == kvmv1.MaintenanceTermination ||
+		hv.Spec.Maintenance == kvmv1.MaintenanceAuto) &&
 		meta.IsStatusConditionFalse(hv.Status.Conditions, kvmv1.ConditionTypeEvicting) {
 		patched, err := r.ensureOffboardingTaint(ctx, node)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("failed to ensure offboarding taint: %w", err)
+		}
+		if patched {
+			return ctrl.Result{}, nil
+		}
+	} else if hv.Spec.Maintenance != kvmv1.MaintenanceTermination &&
+		hv.Spec.Maintenance != kvmv1.MaintenanceAuto {
+		patched, err := r.removeOffboardingTaint(ctx, node)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to remove offboarding taint: %w", err)
 		}
 		if patched {
 			return ctrl.Result{}, nil
@@ -111,11 +129,10 @@ func (r *GardenerNodeLifecycleController) Reconcile(ctx context.Context, req ctr
 	if offboarded {
 		minAvailable = 0
 
-		if onboardingCompleted && isTerminating(node) {
-			// Wait for HypervisorInstanceHa controller to disable HA
-			if !meta.IsStatusConditionFalse(hv.Status.Conditions, kvmv1.ConditionTypeHaEnabled) {
-				return ctrl.Result{}, nil // Will be reconciled again when condition changes
-			}
+		// Wait for kvm-ha-service to disable HA:
+		// https://github.com/cobaltcore-dev/kvm-ha-service/blob/28e3a129211240a0701ad7d737fc760d3cf1f021/internal/controller/hypervisor/controller.go#L57-L85
+		if meta.IsStatusConditionTrue(hv.Status.Conditions, kvmv1.ConditionTypeHaEnabled) {
+			return ctrl.Result{}, nil // Will be reconciled again when condition changes
 		}
 	}
 
@@ -125,6 +142,23 @@ func (r *GardenerNodeLifecycleController) Reconcile(ctx context.Context, req ctr
 
 	if err := r.ensureSignallingDeployment(ctx, node, minAvailable, onboardingCompleted); err != nil {
 		return ctrl.Result{}, err
+	}
+
+	if r.OnboardingTimeout > 0 && hv.Spec.Maintenance == kvmv1.MaintenanceUnset {
+		if onboarding := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding); onboarding != nil &&
+			onboarding.Status == metav1.ConditionTrue && !onboarding.LastTransitionTime.IsZero() {
+			elapsed := time.Since(onboarding.LastTransitionTime.Time)
+			if elapsed >= r.OnboardingTimeout {
+				log.Info("Onboarding timed out; deleting node to trigger replacement",
+					"node", node.Name,
+					"elapsed", elapsed,
+					"timeout", r.OnboardingTimeout)
+				return ctrl.Result{}, k8sclient.IgnoreNotFound(r.Delete(ctx, node, &k8sclient.DeleteOptions{
+					Preconditions: &metav1.Preconditions{UID: &node.UID},
+				}))
+			}
+			return ctrl.Result{RequeueAfter: r.OnboardingTimeout - elapsed}, nil
+		}
 	}
 
 	return ctrl.Result{}, nil
@@ -154,6 +188,31 @@ func (r *GardenerNodeLifecycleController) ensureOffboardingTaint(ctx context.Con
 	return true, r.Patch(ctx, node, patch, k8sclient.FieldOwner(MaintenanceControllerName))
 }
 
+// removeOffboardingTaint removes the offboarding NoExecute taint once neither
+// termination nor auto maintenance is active, so the agents can return.
+// Returns true when a patch was issued (caller should return early).
+func (r *GardenerNodeLifecycleController) removeOffboardingTaint(ctx context.Context, node *corev1.Node) (bool, error) {
+	taints := make([]corev1.Taint, 0, len(node.Spec.Taints))
+	for _, taint := range node.Spec.Taints {
+		if taint.Key != taintKeyOffboarding || taint.Effect != corev1.TaintEffectNoExecute {
+			taints = append(taints, taint)
+		}
+	}
+	if len(taints) == len(node.Spec.Taints) {
+		return false, nil
+	}
+
+	log := logger.FromContext(ctx)
+	log.Info("Removing offboarding taint from node",
+		"node", node.Name,
+		"taint", taintKeyOffboarding,
+		"effect", corev1.TaintEffectNoExecute)
+
+	patch := k8sclient.StrategicMergeFrom(node.DeepCopy())
+	node.Spec.Taints = taints
+	return true, r.Patch(ctx, node, patch, k8sclient.FieldOwner(MaintenanceControllerName))
+}
+
 func (r *GardenerNodeLifecycleController) ensureBlockingPodDisruptionBudget(ctx context.Context, node *corev1.Node, minAvailable int32) error {
 	name := nameForNode(node)
 	nodeLabels := labelsForNode(node)
@@ -170,22 +229,6 @@ func (r *GardenerNodeLifecycleController) ensureBlockingPodDisruptionBudget(ctx 
 			WithSelector(v1.LabelSelector().WithMatchLabels(nodeLabels)))
 
 	return r.Apply(ctx, podDisruptionBudget, k8sclient.FieldOwner(MaintenanceControllerName))
-}
-
-func isTerminating(node *corev1.Node) bool {
-	conditions := node.Status.Conditions
-	if conditions == nil {
-		return false
-	}
-
-	// See: https://github.com/gardener/machine-controller-manager/blob/rel-v0.56/pkg/util/provider/machinecontroller/machine.go#L658-L659
-	for _, condition := range conditions {
-		if condition.Type == "Terminating" {
-			return true
-		}
-	}
-
-	return false
 }
 
 func nameForNode(node *corev1.Node) string {

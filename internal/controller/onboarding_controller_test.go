@@ -986,4 +986,145 @@ var _ = Describe("Onboarding Controller", func() {
 		})
 
 	})
+
+	Context("auto maintenance offboarding handoff", func() {
+		It("should clear the onboarding condition and the stored identity while offboarded", func(ctx SpecContext) {
+			hv := &kvmv1.Hypervisor{}
+			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+			hv.Status.HypervisorID = "hypervisor-1234"
+			hv.Status.ServiceID = "service-1234"
+			Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
+
+			// The controller owns the Initial condition it writes here.
+			_, err := onboardingReconciler.Reconcile(ctx, reconcileReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("Entering auto maintenance with the host offboarded")
+			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+			hv.Spec.Maintenance = kvmv1.MaintenanceAuto
+			Expect(k8sClient.Update(ctx, hv)).To(Succeed())
+			meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
+				Type:    kvmv1.ConditionTypeOffboarded,
+				Status:  metav1.ConditionTrue,
+				Reason:  "Offboarded",
+				Message: "Offboarding successful",
+			})
+			Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
+
+			_, err = onboardingReconciler.Reconcile(ctx, reconcileReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+			Expect(meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)).To(BeNil())
+			Expect(hv.Status.HypervisorID).To(BeEmpty())
+			Expect(hv.Status.ServiceID).To(BeEmpty())
+		})
+
+		It("should keep the onboarding condition while HA is still enabled", func(ctx SpecContext) {
+			hv := &kvmv1.Hypervisor{}
+			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+			hv.Status.HypervisorID = "hypervisor-1234"
+			hv.Status.ServiceID = "service-1234"
+			Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
+
+			// The controller owns the Initial condition it writes here.
+			_, err := onboardingReconciler.Reconcile(ctx, reconcileReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("Entering auto maintenance with the host offboarded but HA still enabled")
+			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+			hv.Spec.Maintenance = kvmv1.MaintenanceAuto
+			Expect(k8sClient.Update(ctx, hv)).To(Succeed())
+			meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
+				Type:    kvmv1.ConditionTypeOffboarded,
+				Status:  metav1.ConditionTrue,
+				Reason:  "Offboarded",
+				Message: "Offboarding successful",
+			})
+			meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
+				Type:    kvmv1.ConditionTypeHaEnabled,
+				Status:  metav1.ConditionTrue,
+				Reason:  "Enabled",
+				Message: "HA enabled",
+			})
+			Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
+
+			_, err = onboardingReconciler.Reconcile(ctx, reconcileReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+			Expect(meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)).NotTo(BeNil(),
+				"kvm-ha-service must see Onboarding until HA is disabled")
+
+			By("kvm-ha-service disabling HA")
+			meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
+				Type:    kvmv1.ConditionTypeHaEnabled,
+				Status:  metav1.ConditionFalse,
+				Reason:  kvmv1.ConditionReasonHaEvicted,
+				Message: "High availability disabled due to eviction",
+			})
+			Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
+
+			_, err = onboardingReconciler.Reconcile(ctx, reconcileReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+			Expect(meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)).To(BeNil())
+			Expect(hv.Status.HypervisorID).To(BeEmpty())
+			Expect(hv.Status.ServiceID).To(BeEmpty())
+		})
+
+		It("should wait for offboarding and eviction state to clear before starting Initial onboarding", func(ctx SpecContext) {
+			fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Add("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, err := fmt.Fprintf(w, HypervisorWithServers, serviceId, "", hypervisorName)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			By("Seeding a cleared identity with offboarding and eviction still set")
+			hv := &kvmv1.Hypervisor{}
+			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+			hv.Status.Evicted = true
+			meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
+				Type:    kvmv1.ConditionTypeOffboarded,
+				Status:  metav1.ConditionTrue,
+				Reason:  "Offboarded",
+				Message: "Offboarding successful",
+			})
+			Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
+
+			_, err := onboardingReconciler.Reconcile(ctx, reconcileReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+			Expect(meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)).To(BeNil(),
+				"onboarding must wait while offboarding or eviction is still set")
+
+			By("Clearing eviction but keeping the Offboarded condition")
+			hv.Status.Evicted = false
+			Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
+
+			_, err = onboardingReconciler.Reconcile(ctx, reconcileReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+			Expect(meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)).To(BeNil())
+
+			By("Pruning the Offboarded condition")
+			meta.RemoveStatusCondition(&hv.Status.Conditions, kvmv1.ConditionTypeOffboarded)
+			Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
+
+			_, err = onboardingReconciler.Reconcile(ctx, reconcileReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+			onboardingCond := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)
+			Expect(onboardingCond).NotTo(BeNil())
+			Expect(onboardingCond.Status).To(Equal(metav1.ConditionTrue))
+			Expect(onboardingCond.Reason).To(Equal(kvmv1.ConditionReasonInitial))
+			Expect(hv.Status.HypervisorID).To(Equal(hypervisorId))
+			Expect(hv.Status.ServiceID).To(Equal(serviceId))
+		})
+	})
 })

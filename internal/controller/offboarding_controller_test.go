@@ -255,6 +255,102 @@ var _ = Describe("Offboarding Controller", func() {
 		})
 	})
 
+	Context("Auto maintenance", func() {
+		var serviceDeletes, resourceProviderDeletes int
+
+		BeforeEach(func(ctx SpecContext) {
+			serviceDeletes, resourceProviderDeletes = 0, 0
+
+			By("Setting the hypervisor to auto maintenance with an evicted host")
+			hv := &kvmv1.Hypervisor{}
+			Expect(k8sClient.Get(ctx, resourceName, hv)).To(Succeed())
+			hv.Spec.Maintenance = kvmv1.MaintenanceAuto
+			Expect(k8sClient.Update(ctx, hv)).To(Succeed())
+			meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
+				Type:    kvmv1.ConditionTypeOnboarding,
+				Status:  metav1.ConditionFalse,
+				Reason:  kvmv1.ConditionReasonSucceeded,
+				Message: "Onboarding completed",
+			})
+			meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
+				Type:    kvmv1.ConditionTypeEvicting,
+				Status:  metav1.ConditionFalse,
+				Reason:  "dontcare",
+				Message: "dontcare",
+			})
+			meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
+				Type:    kvmv1.ConditionTypeAgentPodsEvicted,
+				Status:  metav1.ConditionTrue,
+				Reason:  "NoAgentPods",
+				Message: "No agent pods are running on this node",
+			})
+			Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
+
+			By("Mocking OpenStack API endpoints")
+			fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Add("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				Expect(fmt.Fprintf(w, HypervisorWithServers, serviceId, "some reason", hypervisorName)).ToNot(BeNil())
+			})
+			fakeServer.Mux.HandleFunc("GET /resource_providers/c48f6247-abe4-4a24-824e-ea39e108874f", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Add("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, err := fmt.Fprint(w, `{"uuid": "rp-uuid", "name": "hv-test"}`)
+				Expect(err).NotTo(HaveOccurred())
+			})
+			fakeServer.Mux.HandleFunc("GET /resource_providers/rp-uuid/allocations", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Add("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, err := fmt.Fprint(w, `{"allocations": {}}}`)
+				Expect(err).NotTo(HaveOccurred())
+			})
+			fakeServer.Mux.HandleFunc("DELETE /resource_providers/rp-uuid", func(w http.ResponseWriter, r *http.Request) {
+				resourceProviderDeletes++
+				w.WriteHeader(http.StatusAccepted)
+			})
+			fakeServer.Mux.HandleFunc("DELETE /os-services/service-1234", func(w http.ResponseWriter, r *http.Request) {
+				serviceDeletes++
+				w.WriteHeader(http.StatusNoContent)
+			})
+		})
+
+		It("should offboard the host like termination", func(ctx SpecContext) {
+			for range 3 {
+				_, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(serviceDeletes).To(Equal(1))
+			Expect(resourceProviderDeletes).To(Equal(1))
+
+			hv := &kvmv1.Hypervisor{}
+			Expect(k8sClient.Get(ctx, resourceName, hv)).To(Succeed())
+			offboarded := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOffboarded)
+			Expect(offboarded).NotTo(BeNil())
+			Expect(offboarded.Status).To(Equal(metav1.ConditionTrue))
+			Expect(offboarded.Reason).To(Equal("Offboarded"))
+		})
+
+		It("should prune the Offboarded condition once maintenance is unset", func(ctx SpecContext) {
+			for range 3 {
+				_, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			hv := &kvmv1.Hypervisor{}
+			Expect(k8sClient.Get(ctx, resourceName, hv)).To(Succeed())
+			Expect(meta.IsStatusConditionTrue(hv.Status.Conditions, kvmv1.ConditionTypeOffboarded)).To(BeTrue())
+
+			By("Unsetting maintenance")
+			hv.Spec.Maintenance = kvmv1.MaintenanceUnset
+			Expect(k8sClient.Update(ctx, hv)).To(Succeed())
+
+			_, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(k8sClient.Get(ctx, resourceName, hv)).To(Succeed())
+			Expect(meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOffboarded)).To(BeNil())
+		})
+	})
+
 	Context("Guard Conditions", func() {
 		JustBeforeEach(func(ctx SpecContext) {
 			result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
