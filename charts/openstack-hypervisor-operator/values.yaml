@@ -49,6 +49,9 @@ controllerManager:
       requests:
         cpu: 10m
         memory: 64Mi
+    # Annotations for the manager pod template, e.g. to trigger a reload when
+    # the service user credentials change.
+    podAnnotations: {}
   nodeSelector: {}
   podSecurityContext:
     runAsNonRoot: true
