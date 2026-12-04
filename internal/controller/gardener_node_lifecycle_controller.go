@@ -58,7 +58,7 @@ type NodeLifecycleOptions struct {
 	// OnboardingTimeout bounds how long an onboarding attempt may stay in
 	// progress before the Node is deleted to trigger replacement. Zero
 	// disables the timeout.
-	OnboardingTimeout time.Duration `envconfig:"ONBOARDING_TIMEOUT" default:"1h"`
+	OnboardingTimeout time.Duration `envconfig:"ONBOARDING_TIMEOUT" default:"1h" desc:"Maximum duration an onboarding attempt may stay in progress before the Node is deleted to trigger replacement. 0 disables the timeout."`
 }
 
 // Validate checks that the onboarding timeout is not negative.
