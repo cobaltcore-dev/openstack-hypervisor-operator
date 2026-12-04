@@ -42,11 +42,11 @@ import (
 
 // CertificateOptions configures the node certificate controller.
 type CertificateOptions struct {
-	Namespace  string `envconfig:"CERTIFICATE_NAMESPACE" default:"monsoon3"`
-	IssuerName string `envconfig:"CERTIFICATE_ISSUER_NAME" default:"nova-hypervisor-agents-ca-issuer"`
+	Namespace  string `envconfig:"CERTIFICATE_NAMESPACE" default:"monsoon3" desc:"The namespace for the certificates."`
+	IssuerName string `envconfig:"CERTIFICATE_ISSUER_NAME" default:"nova-hypervisor-agents-ca-issuer" desc:"Name of the certificate issuer."`
 
-	InterfaceIncludeRegex string `envconfig:"CERTIFICATE_INTERFACE_INCLUDE_REGEX" default:"^vlan_[0-9]+$"`
-	InterfaceExcludeRegex string `envconfig:"CERTIFICATE_INTERFACE_EXCLUDE_REGEX"`
+	InterfaceIncludeRegex string `envconfig:"CERTIFICATE_INTERFACE_INCLUDE_REGEX" default:"^vlan_[0-9]+$" desc:"Regular expression matching node interface names from the projectcalico.org/Interfaces annotation whose IP addresses are added to the hypervisor certificate. An empty expression includes all interfaces."`
+	InterfaceExcludeRegex string `envconfig:"CERTIFICATE_INTERFACE_EXCLUDE_REGEX" desc:"Regular expression matching node interface names whose IP addresses are excluded from the hypervisor certificate. Applied after the include expression; an empty expression excludes no interfaces."`
 }
 
 // Validate checks that the certificate controller has the required settings.
