@@ -163,9 +163,6 @@ func (r *OnboardingController) Reconcile(ctx context.Context, req ctrl.Request) 
 			if errors.Is(err, errRequeue) {
 				return ctrl.Result{RequeueAfter: r.getRequeueInterval()}, nil
 			}
-			if errors.Is(err, errNoLiveService) {
-				return r.waitForNovaService(hv, statusCfg, apply)
-			}
 			return ctrl.Result{}, err
 		}
 		statusCfg.WithHypervisorID(hypervisorID).WithServiceID(serviceID)
@@ -195,6 +192,9 @@ func (r *OnboardingController) Reconcile(ctx context.Context, req ctrl.Request) 
 		err := r.initialOnboarding(ctx, hv, statusCfg, apply)
 		if errors.Is(err, errRequeue) {
 			return ctrl.Result{RequeueAfter: r.getRequeueInterval()}, nil
+		}
+		if errors.Is(err, errNoLiveService) {
+			return r.waitForNovaService(hv, statusCfg, apply)
 		}
 		return ctrl.Result{}, err
 	case kvmv1.ConditionReasonTesting:
@@ -274,7 +274,8 @@ func (r *OnboardingController) initialOnboarding(ctx context.Context, hv *kvmv1.
 		Status:     services.ServiceEnabled,
 		ForcedDown: &falseVal,
 	}
-	if result := services.Update(ctx, r.computeClient, hv.Status.ServiceID, opts); result.Err != nil {
+	result := services.Update(ctx, r.computeClient, hv.Status.ServiceID, opts)
+	if result.Err != nil {
 		if gophercloud.ResponseCodeIs(result.Err, http.StatusNotFound) {
 			r.resetNovaIdentity(statusCfg, "nova-compute service vanished; re-resolving identity")
 			if err := apply(); err != nil {
@@ -283,6 +284,14 @@ func (r *OnboardingController) initialOnboarding(ctx context.Context, hv *kvmv1.
 			return errRequeue
 		}
 		return result.Err
+	}
+
+	svc, err := result.Extract()
+	if err != nil {
+		return err
+	}
+	if svc.State != "up" {
+		return errNoLiveService
 	}
 
 	utils.SetApplyConfigurationStatusCondition(&statusCfg.Conditions,
@@ -537,15 +546,14 @@ func (r *OnboardingController) lookupNovaProperties(ctx context.Context, hv *kvm
 		return "", "", err
 	}
 
-	// Records without a live service are leftovers of a dead or replaced agent.
 	for _, h := range hs {
 		short, _, _ := strings.Cut(h.HypervisorHostname, ".")
-		if short == shortHypervisorAddress && h.State == "up" {
+		if short == shortHypervisorAddress {
 			return h.ID, h.Service.ID, nil
 		}
 	}
 
-	return "", "", errNoLiveService
+	return "", "", errRequeue
 }
 
 func (r *OnboardingController) waitForNovaService(hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) (ctrl.Result, error) {

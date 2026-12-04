@@ -325,10 +325,11 @@ var _ = Describe("Onboarding Controller", func() {
 	})
 
 	Context("initial setup of a new hypervisor", func() {
-		var hypervisorListBody string
+		var hypervisorListBody, serviceState string
 
 		BeforeEach(func() {
 			hypervisorListBody = fmt.Sprintf(HypervisorWithServers, serviceId, "", hypervisorName)
+			serviceState = "up"
 			fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Add("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
@@ -339,7 +340,7 @@ var _ = Describe("Onboarding Controller", func() {
 			fakeServer.Mux.HandleFunc("PUT /os-services/service-id", func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Add("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
-				_, err := fmt.Fprintf(w, `{"service": {"id": "%v", "status": "enabled"}}`, serviceId)
+				_, err := fmt.Fprintf(w, `{"service": {"id": "%v", "status": "enabled", "state": %q}}`, serviceId, serviceState)
 				Expect(err).NotTo(HaveOccurred())
 			})
 		})
@@ -426,22 +427,41 @@ var _ = Describe("Onboarding Controller", func() {
 
 		When("no compute service is up for the hostname yet", func() {
 			BeforeEach(func() {
-				hypervisorListBody = hypervisorListJSON(hypervisorRecordJSON("hv-old", "service-old", "down", "enabled"))
+				hypervisorListBody = hypervisorListJSON(hypervisorRecordJSON(hypervisorId, serviceId, "down", "disabled"))
+				serviceState = "down"
 			})
 
-			It("waits for a live service instead of adopting the stale record", func(ctx SpecContext) {
+			It("waits in Initial until the service reports up", func(ctx SpecContext) {
+				Expect(reconcileLoop(ctx, 1)).To(Succeed())
+
+				hv := &kvmv1.Hypervisor{}
+				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+				Expect(hv.Status.ServiceID).To(Equal(serviceId))
+				Expect(hv.Status.HypervisorID).To(Equal(hypervisorId))
+
+				hv.Status.Aggregates = []kvmv1.Aggregate{
+					{Name: availabilityZone, UUID: "uuid-" + availabilityZone},
+					{Name: testAggregateName, UUID: "uuid-" + testAggregateName},
+				}
+				Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
+
 				result, err := onboardingReconciler.Reconcile(ctx, reconcileReq)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(result.RequeueAfter).To(BeNumerically(">", 0))
 
-				hv := &kvmv1.Hypervisor{}
 				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
-				Expect(hv.Status.ServiceID).To(BeEmpty())
-				Expect(hv.Status.HypervisorID).To(BeEmpty())
 				condition := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)
 				Expect(condition).NotTo(BeNil())
 				Expect(condition.Reason).To(Equal(kvmv1.ConditionReasonInitial))
 				Expect(condition.Message).To(ContainSubstring("nova-compute service to report up"))
+
+				serviceState = "up"
+				Expect(reconcileLoop(ctx, 1)).To(Succeed())
+
+				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+				condition = meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)
+				Expect(condition).NotTo(BeNil())
+				Expect(condition.Reason).To(Equal(kvmv1.ConditionReasonTesting))
 			})
 		})
 
@@ -474,7 +494,7 @@ var _ = Describe("Onboarding Controller", func() {
 					enableNewCalls++
 					w.Header().Add("Content-Type", "application/json")
 					w.WriteHeader(http.StatusOK)
-					_, err := fmt.Fprint(w, `{"service": {"id": "service-new", "status": "enabled"}}`)
+					_, err := fmt.Fprint(w, `{"service": {"id": "service-new", "status": "enabled", "state": "up"}}`)
 					Expect(err).NotTo(HaveOccurred())
 				})
 			})
@@ -520,7 +540,7 @@ var _ = Describe("Onboarding Controller", func() {
 			fakeServer.Mux.HandleFunc("PUT /os-services/service-id", func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Add("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
-				_, err := fmt.Fprintf(w, `{"service": {"id": "%v", "status": "enabled"}}`, serviceId)
+				_, err := fmt.Fprintf(w, `{"service": {"id": "%v", "status": "enabled", "state": "up"}}`, serviceId)
 				Expect(err).NotTo(HaveOccurred())
 			})
 
