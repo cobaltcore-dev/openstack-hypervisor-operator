@@ -50,11 +50,24 @@ type GardenerNodeLifecycleController struct {
 	k8sclient.Client
 	Scheme    *runtime.Scheme
 	namespace string
+	NodeLifecycleOptions
+}
 
+// NodeLifecycleOptions configures the Gardener node lifecycle controller.
+type NodeLifecycleOptions struct {
 	// OnboardingTimeout bounds how long an onboarding attempt may stay in
 	// progress before the Node is deleted to trigger replacement. Zero
 	// disables the timeout.
-	OnboardingTimeout time.Duration
+	OnboardingTimeout time.Duration `envconfig:"ONBOARDING_TIMEOUT" default:"1h"`
+}
+
+// Validate checks that the onboarding timeout is not negative.
+func (o NodeLifecycleOptions) Validate() error {
+	if o.OnboardingTimeout < 0 {
+		return fmt.Errorf("--onboarding-timeout (ONBOARDING_TIMEOUT) must be >= 0, got %s", o.OnboardingTimeout)
+	}
+
+	return nil
 }
 
 const (
@@ -303,10 +316,11 @@ func (r *GardenerNodeLifecycleController) ensureSignallingDeployment(ctx context
 }
 
 // SetupWithManager sets up the controller with the Manager.
-func (r *GardenerNodeLifecycleController) SetupWithManager(mgr ctrl.Manager, namespace string) error {
+func (r *GardenerNodeLifecycleController) SetupWithManager(mgr ctrl.Manager, namespace string, options NodeLifecycleOptions) error {
 	ctx := context.Background()
 	_ = logger.FromContext(ctx)
 	r.namespace = namespace
+	r.NodeLifecycleOptions = options
 
 	hypervisorToNode := handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), &corev1.Node{})
 
