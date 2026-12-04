@@ -42,11 +42,11 @@ import (
 
 // CertificateOptions configures the node certificate controller.
 type CertificateOptions struct {
-	Namespace  string `koanf:"certificate_namespace"`
-	IssuerName string `koanf:"certificate_issuer_name"`
+	Namespace  string `koanf:"certificate_namespace" desc:"The namespace for the certificates."`
+	IssuerName string `koanf:"certificate_issuer_name" desc:"Name of the certificate issuer."`
 
-	InterfaceIncludeRegex string `koanf:"certificate_interface_include_regex"`
-	InterfaceExcludeRegex string `koanf:"certificate_interface_exclude_regex"`
+	InterfaceIncludeRegex string `koanf:"certificate_interface_include_regex" desc:"Regular expression matching node interface names from the projectcalico.org/Interfaces annotation whose IP addresses are added to the hypervisor certificate. An empty expression includes all interfaces."`
+	InterfaceExcludeRegex string `koanf:"certificate_interface_exclude_regex" desc:"Regular expression matching node interface names whose IP addresses are excluded from the hypervisor certificate. Applied after the include expression; an empty expression excludes no interfaces."`
 }
 
 // DefaultCertificateOptions returns the certificate controller defaults.
