@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "openstack-hypervisor-operator.fullname" . }}-controller-manager-metrics-service
+  name: {{ include "openstack-hypervisor-operator.fullnameWithSuffix" (list . "controller-manager-metrics-service") }}
   labels:
     control-plane: controller-manager
   {{- include "openstack-hypervisor-operator.labels" . | nindent 4 }}

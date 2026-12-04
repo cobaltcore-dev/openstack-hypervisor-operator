@@ -38,7 +38,7 @@
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
-  name: {{ printf "%s-%s-alerts" $root.Release.Name (trimSuffix ".yaml" $alertName) | trunc 63 | lower }}
+  name: {{ printf "%s-%s-alerts" $root.Release.Name (trimSuffix ".yaml" $alertName) | trunc 63 | trimSuffix "-" | lower }}
   labels:
 {{- include "openstack-hypervisor-operator.ruleSelectorLabels" (list $alertPath $root) | indent 4 }}
 {{ include "openstack-hypervisor-operator.monitoringLabels" (list $alertPath $root) | indent 4 }}
