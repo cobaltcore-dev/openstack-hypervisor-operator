@@ -31,13 +31,23 @@ Create chart name and version as used by the chart label.
 {{- end }}
 
 {{/*
+Create a name from the full name and a suffix, keeping the result within 63 characters.
+*/}}
+{{- define "openstack-hypervisor-operator.fullnameWithSuffix" -}}
+{{- $root := index . 0 -}}
+{{- $suffix := index . 1 -}}
+{{- $prefix := include "openstack-hypervisor-operator.fullname" $root | trunc (int (sub 62 (len $suffix))) | trimSuffix "-" }}
+{{- printf "%s-%s" $prefix $suffix | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
 Common labels
 */}}
 {{- define "openstack-hypervisor-operator.labels" -}}
 helm.sh/chart: {{ include "openstack-hypervisor-operator.chart" . }}
 {{ include "openstack-hypervisor-operator.selectorLabels" . }}
 {{- if .Chart.AppVersion }}
-app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | replace "+" "_" | trunc 63 | trimSuffix "-" | quote }}
 {{- end }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
@@ -111,7 +121,7 @@ Common labels for monitoring resources (alerts, dashboards).
 */}}
 {{- define "openstack-hypervisor-operator.monitoringLabels" -}}
 {{- $root := index . 1 -}}
-app.kubernetes.io/version: {{ $root.Chart.Version }}
+app.kubernetes.io/version: {{ $root.Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" | quote }}
 app.kubernetes.io/part-of: {{ $root.Release.Name }}
 {{- with $root.Values.global.commonLabels }}
 {{ toYaml . }}
