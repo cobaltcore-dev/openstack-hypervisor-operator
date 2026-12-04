@@ -58,7 +58,7 @@ type NodeLifecycleOptions struct {
 	// OnboardingTimeout bounds how long an onboarding attempt may stay in
 	// progress before the Node is deleted to trigger replacement. Zero
 	// disables the timeout.
-	OnboardingTimeout time.Duration `koanf:"onboarding_timeout"`
+	OnboardingTimeout time.Duration `koanf:"onboarding_timeout" desc:"Maximum duration an onboarding attempt may stay in progress before the Node is deleted to trigger replacement. 0 disables the timeout."`
 }
 
 // DefaultNodeLifecycleOptions returns the node lifecycle controller defaults.
