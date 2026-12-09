@@ -59,8 +59,10 @@ spec:
           value: {{ quote .Values.controllerManager.manager.env.agentNamespaces }}
         - name: EVICTION_CONCURRENCY
           value: {{ quote .Values.controllerManager.manager.env.evictionConcurrency }}
+        {{- if .Values.controllerManager.manager.env.evictionTraitConcurrency }}
         - name: EVICTION_TRAIT_CONCURRENCY
           value: {{ quote .Values.controllerManager.manager.env.evictionTraitConcurrency }}
+        {{- end }}
         - name: ONBOARDING_TIMEOUT
           value: {{ quote .Values.controllerManager.manager.env.onboardingTimeout }}
         - name: KUBERNETES_CLUSTER_DOMAIN
