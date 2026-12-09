@@ -335,13 +335,6 @@ var _ = Describe("Onboarding Controller", func() {
 				_, err := fmt.Fprint(w, hypervisorListBody)
 				Expect(err).NotTo(HaveOccurred())
 			})
-
-			fakeServer.Mux.HandleFunc("PUT /os-services/service-id", func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Add("Content-Type", "application/json")
-				w.WriteHeader(http.StatusOK)
-				_, err := fmt.Fprintf(w, `{"service": {"id": "%v", "status": "enabled"}}`, serviceId)
-				Expect(err).NotTo(HaveOccurred())
-			})
 		})
 
 		When("it is a clean setup", func() {
@@ -370,6 +363,26 @@ var _ = Describe("Onboarding Controller", func() {
 				Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
 
 				By("Reconciling again to process onboarding")
+				err = reconcileLoop(ctx, 1)
+				Expect(err).NotTo(HaveOccurred())
+
+				By("Verifying onboarding waits for the compute service controller")
+				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+				onboardingCond := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)
+				Expect(onboardingCond).NotTo(BeNil())
+				Expect(onboardingCond.Status).To(Equal(metav1.ConditionTrue))
+				Expect(onboardingCond.Reason).To(Equal(kvmv1.ConditionReasonInitial))
+
+				By("Simulating the compute service controller enabling the service")
+				meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
+					Type:    kvmv1.ConditionTypeHypervisorDisabled,
+					Status:  metav1.ConditionFalse,
+					Reason:  kvmv1.ConditionReasonSucceeded,
+					Message: "Hypervisor is enabled",
+				})
+				Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
+
+				By("Reconciling again after the compute service was enabled")
 				err = reconcileLoop(ctx, 1)
 				Expect(err).NotTo(HaveOccurred())
 
@@ -407,6 +420,12 @@ var _ = Describe("Onboarding Controller", func() {
 					{Name: availabilityZone, UUID: "uuid-" + availabilityZone},
 					{Name: testAggregateName, UUID: "uuid-" + testAggregateName},
 				}
+				meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
+					Type:    kvmv1.ConditionTypeHypervisorDisabled,
+					Status:  metav1.ConditionFalse,
+					Reason:  kvmv1.ConditionReasonSucceeded,
+					Message: "Hypervisor is enabled",
+				})
 				Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
 
 				By("Reconciling again to process onboarding")
@@ -445,55 +464,88 @@ var _ = Describe("Onboarding Controller", func() {
 			})
 		})
 
-		When("the stored compute service vanished", func() {
-			var enableOldCalls, enableNewCalls int
-
+		When("the computeservice controller reports ServiceNotFound", func() {
 			BeforeEach(func(ctx SpecContext) {
+				hypervisorListBody = hypervisorListJSON(hypervisorRecordJSON("hv-new", "service-new", "up", "disabled"))
+
 				hv := &kvmv1.Hypervisor{}
 				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
-				hv.Status.HypervisorID = "hv-old"
-				hv.Status.ServiceID = "service-old"
+				hv.Status.HypervisorID = hypervisorId
+				hv.Status.ServiceID = serviceId
+				hv.Status.Aggregates = []kvmv1.Aggregate{
+					{Name: availabilityZone, UUID: "uuid-" + availabilityZone},
+					{Name: testAggregateName, UUID: "uuid-" + testAggregateName},
+				}
 				meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
 					Type:   kvmv1.ConditionTypeOnboarding,
 					Status: metav1.ConditionTrue,
 					Reason: kvmv1.ConditionReasonInitial,
 				})
+				meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
+					Type:    kvmv1.ConditionTypeHypervisorDisabled,
+					Status:  metav1.ConditionUnknown,
+					Reason:  kvmv1.ConditionReasonServiceNotFound,
+					Message: "recorded nova-compute service " + serviceId + " on " + hypervisorName + " not found",
+				})
+				Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
+			})
+
+			It("clears the stored identity and resolves the current service", func(ctx SpecContext) {
+				Expect(reconcileLoop(ctx, 1)).To(Succeed())
+
+				hv := &kvmv1.Hypervisor{}
+				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+				Expect(hv.Status.HypervisorID).To(BeEmpty())
+				Expect(hv.Status.ServiceID).To(BeEmpty())
+				condition := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)
+				Expect(condition).NotTo(BeNil())
+				Expect(condition.Reason).To(Equal(kvmv1.ConditionReasonInitial))
+				Expect(condition.Message).To(ContainSubstring("re-resolving identity"))
+
+				By("resolving the current service on the next reconcile")
+				Expect(reconcileLoop(ctx, 1)).To(Succeed())
+				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+				Expect(hv.Status.HypervisorID).To(Equal("hv-new"))
+				Expect(hv.Status.ServiceID).To(Equal("service-new"))
+			})
+		})
+
+		When("maintenance is ha", func() {
+			BeforeEach(func(ctx SpecContext) {
+				hv := &kvmv1.Hypervisor{}
+				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+				hv.Spec.Maintenance = kvmv1.MaintenanceHA
+				Expect(k8sClient.Update(ctx, hv)).To(Succeed())
+
+				hv.Status.HypervisorID = hypervisorId
+				hv.Status.ServiceID = serviceId
 				hv.Status.Aggregates = []kvmv1.Aggregate{
 					{Name: availabilityZone, UUID: "uuid-" + availabilityZone},
 					{Name: testAggregateName, UUID: "uuid-" + testAggregateName},
 				}
+				meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
+					Type:   kvmv1.ConditionTypeOnboarding,
+					Status: metav1.ConditionTrue,
+					Reason: kvmv1.ConditionReasonInitial,
+				})
 				Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
-
-				hypervisorListBody = hypervisorListJSON(hypervisorRecordJSON("hv-new", "service-new", "up", "disabled"))
-
-				fakeServer.Mux.HandleFunc("PUT /os-services/service-old", func(w http.ResponseWriter, r *http.Request) {
-					enableOldCalls++
-					w.WriteHeader(http.StatusNotFound)
-				})
-				fakeServer.Mux.HandleFunc("PUT /os-services/service-new", func(w http.ResponseWriter, r *http.Request) {
-					enableNewCalls++
-					w.Header().Add("Content-Type", "application/json")
-					w.WriteHeader(http.StatusOK)
-					_, err := fmt.Fprint(w, `{"service": {"id": "service-new", "status": "enabled"}}`)
-					Expect(err).NotTo(HaveOccurred())
-				})
 			})
 
-			It("re-resolves the identity and enables the replacement service", func(ctx SpecContext) {
-				result, err := onboardingReconciler.Reconcile(ctx, reconcileReq)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+			It("proceeds to the tests without HypervisorDisabled=False", func(ctx SpecContext) {
+				Expect(reconcileLoop(ctx, 1)).To(Succeed())
 
 				hv := &kvmv1.Hypervisor{}
 				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
-				Expect(hv.Status.ServiceID).To(BeEmpty())
-
-				// The next reconciles adopt the replacement service and enable it.
-				Expect(reconcileLoop(ctx, 2)).To(Succeed())
-				Expect(enableOldCalls).To(Equal(1))
-				Expect(enableNewCalls).To(Equal(1))
+				Expect(hv.Status.Conditions).To(ContainElement(
+					SatisfyAll(
+						HaveField("Type", kvmv1.ConditionTypeOnboarding),
+						HaveField("Status", metav1.ConditionTrue),
+						HaveField("Reason", kvmv1.ConditionReasonTesting),
+					),
+				))
 			})
 		})
+
 	})
 
 	Context("running tests after initial setup", func() {
@@ -515,14 +567,14 @@ var _ = Describe("Onboarding Controller", func() {
 				Status: metav1.ConditionTrue,
 				Reason: kvmv1.ConditionReasonInitial,
 			})
-			Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
-
-			fakeServer.Mux.HandleFunc("PUT /os-services/service-id", func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Add("Content-Type", "application/json")
-				w.WriteHeader(http.StatusOK)
-				_, err := fmt.Fprintf(w, `{"service": {"id": "%v", "status": "enabled"}}`, serviceId)
-				Expect(err).NotTo(HaveOccurred())
+			// Simulate the compute service controller having enabled the service.
+			meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
+				Type:    kvmv1.ConditionTypeHypervisorDisabled,
+				Status:  metav1.ConditionFalse,
+				Reason:  kvmv1.ConditionReasonSucceeded,
+				Message: "Hypervisor is enabled",
 			})
+			Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
 
 			serverListHandler = func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Add("Content-Type", "application/json")

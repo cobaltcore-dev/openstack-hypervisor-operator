@@ -41,7 +41,6 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/blockstorage/v3/volumes"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/hypervisors"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/servers"
-	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/services"
 	"github.com/gophercloud/gophercloud/v2/openstack/image/v2/images"
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/networks"
 	"github.com/gophercloud/utils/v2/openstack/clientconfig"
@@ -164,7 +163,7 @@ func (r *OnboardingController) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	switch status.Reason {
 	case kvmv1.ConditionReasonInitial:
-		err := r.initialOnboarding(ctx, hv, statusCfg, apply)
+		err := r.initialOnboarding(hv, statusCfg, apply)
 		if errors.Is(err, errRequeue) {
 			return ctrl.Result{RequeueAfter: r.getRequeueInterval()}, nil
 		}
@@ -222,7 +221,7 @@ func (r *OnboardingController) abortOnboarding(ctx context.Context, hv *kvmv1.Hy
 	return apply()
 }
 
-func (r *OnboardingController) initialOnboarding(ctx context.Context, hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) error {
+func (r *OnboardingController) initialOnboarding(hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) error {
 	zone, found := hv.Labels[corev1.LabelTopologyZone]
 	if !found || zone == "" {
 		return fmt.Errorf("cannot find availability-zone label %v on node", corev1.LabelTopologyZone)
@@ -239,22 +238,25 @@ func (r *OnboardingController) initialOnboarding(ctx context.Context, hv *kvmv1.
 		return errRequeue
 	}
 
-	// The service may be forced down previously due to an HA event,
-	// so we need to ensure it not only enabled, but also not forced to be down.
-	falseVal := false
-	opts := openstack.UpdateServiceOpts{
-		Status:     services.ServiceEnabled,
-		ForcedDown: &falseVal,
-	}
-	if result := services.Update(ctx, r.computeClient, hv.Status.ServiceID, opts); result.Err != nil {
-		if gophercloud.ResponseCodeIs(result.Err, http.StatusNotFound) {
+	// The HA service owns the compute service state, including the
+	// HypervisorDisabled condition, so the computeservice controller has no
+	// opinion to wait for.
+	if hv.Spec.Maintenance != kvmv1.MaintenanceHA {
+		disabled := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeHypervisorDisabled)
+		if disabled != nil &&
+			disabled.Status == metav1.ConditionUnknown &&
+			disabled.Reason == kvmv1.ConditionReasonServiceNotFound {
+			// The recorded service vanished. Clear the identity so the next
+			// reconcile resolves the service that is up now.
 			r.resetNovaIdentity(statusCfg, "nova-compute service vanished; re-resolving identity")
-			if err := apply(); err != nil {
-				return err
-			}
-			return errRequeue
+			return apply()
 		}
-		return result.Err
+
+		// The compute service controller owns the enable. Wait for it before
+		// the onboarding is declared complete.
+		if !meta.IsStatusConditionFalse(hv.Status.Conditions, kvmv1.ConditionTypeHypervisorDisabled) {
+			return nil
+		}
 	}
 
 	utils.SetApplyConfigurationStatusCondition(&statusCfg.Conditions,

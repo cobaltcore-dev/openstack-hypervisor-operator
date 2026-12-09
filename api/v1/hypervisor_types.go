@@ -106,6 +106,10 @@ const (
 	// ConditionTypeHaEnabled reasons
 	ConditionReasonHaEvicted    = "Evicted"    // HA disabled due to eviction
 	ConditionReasonHaOnboarding = "Onboarding" // HA disabled during onboarding
+
+	// ConditionTypeHypervisorDisabled reason, distinct from
+	// ConditionReasonFailed so onboarding can react to a stale identity.
+	ConditionReasonServiceNotFound = "ServiceNotFound"
 )
 
 // HypervisorSpec defines the desired state of Hypervisor

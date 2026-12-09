@@ -51,41 +51,6 @@ var _ = Describe("HypervisorMaintenanceController", func() {
 		migrationsStatus   int
 	)
 
-	const (
-		ServiceEnabledResponse = `{
-			"service": {
-        		"id": "e81d66a4-ddd3-4aba-8a84-171d1cb4d339",
-        		"binary": "nova-compute",
-        		"disabled_reason": "maintenance",
-        		"host": "host1",
-        		"state": "up",
-        		"status": "disabled",
-        		"updated_at": "2012-10-29T13:42:05.000000",
-        		"forced_down": false,
-        		"zone": "nova"
-    		}
-		}`
-	)
-
-	mockServiceUpdate := func(expectedBody string) {
-		// Mock services.Update
-		fakeServer.Mux.HandleFunc("PUT /os-services/1234", func(w http.ResponseWriter, r *http.Request) {
-			// parse request
-			Expect(r.Method).To(Equal("PUT"))
-			Expect(r.Header.Get("Content-Type")).To(Equal("application/json"))
-
-			// verify request body
-			body := make([]byte, r.ContentLength)
-			_, err := r.Body.Read(body)
-			Expect(err == nil || err.Error() == "EOF").To(BeTrue())
-			Expect(string(body)).To(MatchJSON(expectedBody))
-
-			w.WriteHeader(http.StatusOK)
-			_, err = fmt.Fprint(w, ServiceEnabledResponse)
-			Expect(err).To(Succeed())
-		})
-	}
-
 	// Setup and teardown
 	BeforeEach(func(ctx SpecContext) {
 		By("Setting up the OpenStack http mock server")
@@ -179,144 +144,6 @@ var _ = Describe("HypervisorMaintenanceController", func() {
 			Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
 		})
 
-		Describe("Enabling or Disabling the Nova Service", func() {
-			Context("when enabling the service fails", func() {
-				BeforeEach(func(ctx SpecContext) {
-					expectReconcileErr = true
-					hypervisor := &kvmv1.Hypervisor{}
-					Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
-					meta.SetStatusCondition(&hypervisor.Status.Conditions, metav1.Condition{
-						Type:    kvmv1.ConditionTypeHypervisorDisabled,
-						Status:  metav1.ConditionTrue,
-						Reason:  kvmv1.ConditionReasonSucceeded,
-						Message: "Hypervisor is disabled",
-					})
-					Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
-
-					fakeServer.Mux.HandleFunc("PUT /os-services/1234", func(w http.ResponseWriter, _ *http.Request) {
-						http.Error(w, "nova unavailable", http.StatusServiceUnavailable)
-					})
-				})
-
-				It("reports the failed transition", func(ctx SpecContext) {
-					Expect(reconcileErr).To(MatchError(ContainSubstring("failed to enable hypervisor")))
-					updated := &kvmv1.Hypervisor{}
-					Expect(k8sClient.Get(ctx, hypervisorName, updated)).To(Succeed())
-					condition := meta.FindStatusCondition(updated.Status.Conditions, kvmv1.ConditionTypeHypervisorDisabled)
-					Expect(condition).NotTo(BeNil())
-					Expect(condition.Status).To(Equal(metav1.ConditionUnknown))
-					Expect(condition.Reason).To(Equal(kvmv1.ConditionReasonFailed))
-					Expect(condition.Message).To(ContainSubstring("failed to enable hypervisor"))
-				})
-			})
-
-			Context("when disabling the service fails", func() {
-				BeforeEach(func(ctx SpecContext) {
-					expectReconcileErr = true
-					hypervisor := &kvmv1.Hypervisor{}
-					Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
-					meta.SetStatusCondition(&hypervisor.Status.Conditions, metav1.Condition{
-						Type:    kvmv1.ConditionTypeEvicting,
-						Status:  metav1.ConditionTrue,
-						Reason:  kvmv1.ConditionReasonRunning,
-						Message: "Evicting",
-					})
-					meta.SetStatusCondition(&hypervisor.Status.Conditions, metav1.Condition{
-						Type:    kvmv1.ConditionTypeIncomingMigrationsSettled,
-						Status:  metav1.ConditionFalse,
-						Reason:  kvmv1.ConditionReasonWaiting,
-						Message: "Waiting for incoming migrations",
-					})
-					Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
-					Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
-					hypervisor.Spec.Maintenance = kvmv1.MaintenanceAuto
-					Expect(k8sClient.Update(ctx, hypervisor)).To(Succeed())
-
-					fakeServer.Mux.HandleFunc("PUT /os-services/1234", func(w http.ResponseWriter, _ *http.Request) {
-						http.Error(w, "nova unavailable", http.StatusServiceUnavailable)
-					})
-				})
-
-				It("reports the failure without starting eviction", func(ctx SpecContext) {
-					Expect(reconcileErr).To(MatchError(ContainSubstring("failed to disable hypervisor")))
-					updated := &kvmv1.Hypervisor{}
-					Expect(k8sClient.Get(ctx, hypervisorName, updated)).To(Succeed())
-					condition := meta.FindStatusCondition(updated.Status.Conditions, kvmv1.ConditionTypeHypervisorDisabled)
-					Expect(condition).NotTo(BeNil())
-					Expect(condition.Status).To(Equal(metav1.ConditionUnknown))
-					Expect(condition.Reason).To(Equal(kvmv1.ConditionReasonFailed))
-					Expect(condition.Message).To(ContainSubstring("failed to disable hypervisor"))
-					evictingCondition := meta.FindStatusCondition(updated.Status.Conditions, kvmv1.ConditionTypeEvicting)
-					Expect(evictingCondition).NotTo(BeNil())
-					Expect(evictingCondition.Status).To(Equal(metav1.ConditionTrue))
-					migrationsCondition := meta.FindStatusCondition(updated.Status.Conditions, kvmv1.ConditionTypeIncomingMigrationsSettled)
-					Expect(migrationsCondition).NotTo(BeNil())
-					Expect(migrationsCondition.Status).To(Equal(metav1.ConditionFalse))
-
-					eviction := &kvmv1.Eviction{}
-					err := k8sClient.Get(ctx, hypervisorName, eviction)
-					Expect(err).To(HaveOccurred())
-					Expect(k8sclient.IgnoreNotFound(err)).To(Succeed())
-				})
-			})
-
-			Context("Spec.Maintenance=\"\"", func() {
-				BeforeEach(func(ctx SpecContext) {
-					hypervisor := &kvmv1.Hypervisor{}
-					Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
-					hypervisor.Spec.Maintenance = ""
-					Expect(k8sClient.Update(ctx, hypervisor)).To(Succeed())
-					expectedBody := `{"status": "enabled", "forced_down": false}`
-					mockServiceUpdate(expectedBody)
-				})
-
-				It("should set the ConditionTypeHypervisorDisabled to false", func(ctx SpecContext) {
-					updated := &kvmv1.Hypervisor{}
-					Expect(k8sClient.Get(ctx, hypervisorName, updated)).To(Succeed())
-					Expect(meta.IsStatusConditionFalse(updated.Status.Conditions, kvmv1.ConditionTypeHypervisorDisabled)).To(BeTrue())
-				})
-			}) // Spec.Maintenance=""
-		})
-
-		for _, mode := range []string{"auto", "manual"} {
-			Context(fmt.Sprintf("Spec.Maintenance=\"%v\"", mode), func() {
-				BeforeEach(func(ctx SpecContext) {
-					hypervisor := &kvmv1.Hypervisor{}
-					Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
-					hypervisor.Spec.Maintenance = mode
-					if mode == "manual" {
-						hypervisor.Spec.MaintenanceReason = "Test maintenance reason"
-					}
-					Expect(k8sClient.Update(ctx, hypervisor)).To(Succeed())
-					expectedBody := fmt.Sprintf(`{"disabled_reason": "Hypervisor CRD: spec.maintenance=%v", "status": "disabled"}`, mode)
-					mockServiceUpdate(expectedBody)
-				})
-
-				It("should set the ConditionTypeHypervisorDisabled to true", func(ctx SpecContext) {
-					updated := &kvmv1.Hypervisor{}
-					Expect(k8sClient.Get(ctx, hypervisorName, updated)).To(Succeed())
-					Expect(meta.IsStatusConditionTrue(updated.Status.Conditions, kvmv1.ConditionTypeHypervisorDisabled)).To(BeTrue())
-				})
-			}) // Spec.Maintenance="<mode>"
-		}
-
-		Context("Spec.Maintenance=\"ha\"", func() {
-			BeforeEach(func(ctx SpecContext) {
-				hypervisor := &kvmv1.Hypervisor{}
-				Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
-				hypervisor.Spec.Maintenance = kvmv1.MaintenanceHA
-				Expect(k8sClient.Update(ctx, hypervisor)).To(Succeed())
-			})
-
-			It("should not call the Nova API (kvm-ha-service owns enable/disable for ha mode)", func(ctx SpecContext) {
-				// The controller takes no action for ha mode; kvm-ha-service handles it.
-				// Verify the hypervisor is still accessible and no condition is set by this controller.
-				updated := &kvmv1.Hypervisor{}
-				Expect(k8sClient.Get(ctx, hypervisorName, updated)).To(Succeed())
-				Expect(meta.IsStatusConditionTrue(updated.Status.Conditions, kvmv1.ConditionTypeHypervisorDisabled)).To(BeFalse())
-			})
-		}) // Spec.Maintenance="ha"
-
 		Describe("Eviction reconciliation", func() {
 			Context("Spec.Maintenance=\"\"", func() {
 				BeforeEach(func(ctx SpecContext) {
@@ -333,9 +160,6 @@ var _ = Describe("HypervisorMaintenanceController", func() {
 							Message: "dontcare",
 						})
 					Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
-					expectedBody := `{"status": "enabled", "forced_down": false}`
-					mockServiceUpdate(expectedBody)
-
 					eviction := &kvmv1.Eviction{
 						Name: hypervisorName.Name,
 						Spec: kvmv1.EvictionSpec{
@@ -381,8 +205,6 @@ var _ = Describe("HypervisorMaintenanceController", func() {
 					Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
 					hypervisor.Spec.Maintenance = ""
 					Expect(k8sClient.Update(ctx, hypervisor)).To(Succeed())
-					expectedBody := `{"status": "enabled", "forced_down": false}`
-					mockServiceUpdate(expectedBody)
 				})
 
 				It("should remove the stale IncomingMigrationsSettled condition", func(ctx SpecContext) {
@@ -417,8 +239,6 @@ var _ = Describe("HypervisorMaintenanceController", func() {
 							hypervisor.Spec.MaintenanceReason = "Test maintenance reason"
 						}
 						Expect(k8sClient.Update(ctx, hypervisor)).To(Succeed())
-						expectedBody := fmt.Sprintf(`{"disabled_reason": "Hypervisor CRD: spec.maintenance=%v", "status": "disabled"}`, mode)
-						mockServiceUpdate(expectedBody)
 					})
 
 					When("there is no eviction yet", func() {
@@ -611,32 +431,6 @@ var _ = Describe("HypervisorMaintenanceController", func() {
 		})
 	})
 
-	Context("Hypervisor with empty ServiceID", func() {
-		BeforeEach(func(ctx SpecContext) {
-			hypervisor := &kvmv1.Hypervisor{}
-			Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
-			hypervisor.Status.ServiceID = ""
-			hypervisor.Spec.Maintenance = "auto"
-			meta.SetStatusCondition(&hypervisor.Status.Conditions,
-				metav1.Condition{
-					Type:    kvmv1.ConditionTypeOnboarding,
-					Status:  metav1.ConditionFalse,
-					Reason:  metav1.StatusSuccess,
-					Message: "Onboarded",
-				},
-			)
-			Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
-		})
-
-		It("should skip reconcileComputeService without error", func(ctx SpecContext) {
-			// JustBeforeEach already called Reconcile
-			hypervisor := &kvmv1.Hypervisor{}
-			Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
-			// ServiceID should still be empty
-			Expect(hypervisor.Status.ServiceID).To(BeEmpty())
-		})
-	})
-
 	Context("Incoming migrations settling", func() {
 		BeforeEach(func(ctx SpecContext) {
 			hypervisor := &kvmv1.Hypervisor{}
@@ -656,12 +450,6 @@ var _ = Describe("HypervisorMaintenanceController", func() {
 			Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
 			hypervisor.Spec.Maintenance = "auto"
 			Expect(k8sClient.Update(ctx, hypervisor)).To(Succeed())
-
-			// Permissive service mock: accept any enable/disable call
-			fakeServer.Mux.HandleFunc("PUT /os-services/1234", func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusOK)
-				fmt.Fprint(w, ServiceEnabledResponse)
-			})
 		})
 
 		Context("when there are no incoming migrations", func() {
