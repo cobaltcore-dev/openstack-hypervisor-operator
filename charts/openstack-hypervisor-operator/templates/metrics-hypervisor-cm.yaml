@@ -36,6 +36,14 @@ data:
                     libvirt_version: [status, libVirtVersion]
                     hardware_model: [status, operatingSystem, hardwareModel]
                     os_version: [status, operatingSystem, prettyVersion]
+            - name: hypervisor_trait
+              help: "Placement trait applied to the hypervisor (always 1)"
+              each:
+                type: Info
+                info:
+                  path: [status, traits]
+                  labelsFromPath:
+                    trait: []
             - name: hypervisor_num_instances
               help: "Number of instances on the hypervisor"
               each:
