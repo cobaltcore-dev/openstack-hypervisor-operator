@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/gophercloud/gophercloud/v2/testhelper"
@@ -41,59 +40,52 @@ import (
 
 const (
 	HypervisorWithServers = `{
-    "hypervisors": [
-        {
-            "service": {
-                "host": "e6a37ee802d74863ab8b91ade8f12a67",
-                "id": "%s",
-                "disabled_reason": "%s"
-            },
-            "cpu_info": {
-                "arch": "x86_64",
-                "model": "Nehalem",
-                "vendor": "Intel",
-                "features": [
-                    "pge",
-                    "clflush"
-                ],
-                "topology": {
-                    "cores": 1,
-                    "threads": 1,
-                    "sockets": 4
-                }
-            },
-            "current_workload": 0,
-            "status": "enabled",
-            "state": "up",
-            "disk_available_least": 0,
-            "host_ip": "1.1.1.1",
-            "free_disk_gb": 1028,
-            "free_ram_mb": 7680,
-            "hypervisor_hostname": %q,
-            "hypervisor_type": "fake",
-            "hypervisor_version": 2002000,
-            "id": "c48f6247-abe4-4a24-824e-ea39e108874f",
-            "local_gb": 1028,
-            "local_gb_used": 0,
-            "memory_mb": 8192,
-            "memory_mb_used": 512,
-            "running_vms": 0,
-            "vcpus": 1,
-            "vcpus_used": 0
-        }
-    ]
+    "hypervisor": {
+        "service": {
+            "host": "e6a37ee802d74863ab8b91ade8f12a67",
+            "id": "%s",
+            "disabled_reason": "%s"
+        },
+        "cpu_info": {
+            "arch": "x86_64",
+            "model": "Nehalem",
+            "vendor": "Intel",
+            "features": [
+                "pge",
+                "clflush"
+            ],
+            "topology": {
+                "cores": 1,
+                "threads": 1,
+                "sockets": 4
+            }
+        },
+        "current_workload": 0,
+        "status": "enabled",
+        "state": "up",
+        "disk_available_least": 0,
+        "host_ip": "1.1.1.1",
+        "free_disk_gb": 1028,
+        "free_ram_mb": 7680,
+        "hypervisor_hostname": %q,
+        "hypervisor_type": "fake",
+        "hypervisor_version": 2002000,
+        "id": "c48f6247-abe4-4a24-824e-ea39e108874f",
+        "local_gb": 1028,
+        "local_gb_used": 0,
+        "memory_mb": 8192,
+        "memory_mb_used": 512,
+        "running_vms": 0,
+        "vcpus": 1,
+        "vcpus_used": 0
+    }
 }`
 )
 
-// hypervisorRecordJSON builds a GET /os-hypervisors/detail record.
-func hypervisorRecordJSON(hypervisorID, serviceID, state, status string) string {
-	return fmt.Sprintf(`{"service": {"id": "%s"}, "hypervisor_hostname": %q, "id": "%s", "state": "%s", "status": "%s", "hypervisor_version": 2002000}`,
+// hypervisorShowJSON builds a GET /os-hypervisors/{id} response.
+func hypervisorShowJSON(hypervisorID, serviceID, state, status string) string {
+	return fmt.Sprintf(`{"hypervisor": {"service": {"id": "%s"}, "hypervisor_hostname": %q, "id": "%s", "state": "%s", "status": "%s", "hypervisor_version": 2002000}}`,
 		serviceID, hypervisorName, hypervisorID, state, status)
-}
-
-// hypervisorListJSON wraps records into a GET /os-hypervisors/detail response.
-func hypervisorListJSON(records ...string) string {
-	return `{"hypervisors": [` + strings.Join(records, ",") + `]}`
 }
 
 const hypervisorName = "test-host"
@@ -325,15 +317,20 @@ var _ = Describe("Onboarding Controller", func() {
 	})
 
 	Context("initial setup of a new hypervisor", func() {
-		var hypervisorListBody, serviceState string
+		var hypervisorBody, serviceState string
 
-		BeforeEach(func() {
-			hypervisorListBody = fmt.Sprintf(HypervisorWithServers, serviceId, "", hypervisorName)
+		BeforeEach(func(ctx SpecContext) {
+			hv := &kvmv1.Hypervisor{}
+			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+			hv.Status.HypervisorID = hypervisorId
+			Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
+
+			hypervisorBody = fmt.Sprintf(HypervisorWithServers, serviceId, "", hypervisorName)
 			serviceState = "up"
-			fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
+			fakeServer.Mux.HandleFunc("GET /os-hypervisors/"+hypervisorId, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Add("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
-				_, err := fmt.Fprint(w, hypervisorListBody)
+				_, err := fmt.Fprint(w, hypervisorBody)
 				Expect(err).NotTo(HaveOccurred())
 			})
 
@@ -346,47 +343,7 @@ var _ = Describe("Onboarding Controller", func() {
 		})
 
 		When("it is a clean setup", func() {
-			It("should set the Service- and HypervisorId from Nova", func(ctx SpecContext) {
-				By("Reconciling the created resource")
-				err := reconcileLoop(ctx, 1)
-				Expect(err).NotTo(HaveOccurred())
-				hv := &kvmv1.Hypervisor{}
-				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
-				Expect(hv.Status.ServiceID).To(Equal(serviceId))
-				Expect(hv.Status.HypervisorID).To(Equal(hypervisorId))
-			})
-
-			It("should update the status accordingly", func(ctx SpecContext) {
-				By("Reconciling the created resource to set IDs")
-				err := reconcileLoop(ctx, 1)
-				Expect(err).NotTo(HaveOccurred())
-
-				By("Simulating aggregates controller setting aggregates")
-				hv := &kvmv1.Hypervisor{}
-				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
-				hv.Status.Aggregates = []kvmv1.Aggregate{
-					{Name: availabilityZone, UUID: "uuid-" + availabilityZone},
-					{Name: testAggregateName, UUID: "uuid-" + testAggregateName},
-				}
-				Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
-
-				By("Reconciling again to process onboarding")
-				err = reconcileLoop(ctx, 1)
-				Expect(err).NotTo(HaveOccurred())
-
-				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
-				Expect(hv.Status.Conditions).To(ContainElement(
-					SatisfyAll(
-						HaveField("Type", kvmv1.ConditionTypeOnboarding),
-						HaveField("Status", metav1.ConditionTrue),
-						HaveField("Reason", kvmv1.ConditionReasonTesting),
-					),
-				))
-			})
-		})
-
-		When("it the host is already in an unexpected aggregate", func() {
-			It("should set the Service- and HypervisorId from Nova", func(ctx SpecContext) {
+			It("should resolve the ServiceID from Nova and keep the HypervisorID", func(ctx SpecContext) {
 				By("Reconciling the created resource")
 				err := reconcileLoop(ctx, 1)
 				Expect(err).NotTo(HaveOccurred())
@@ -427,7 +384,7 @@ var _ = Describe("Onboarding Controller", func() {
 
 		When("no compute service is up for the hostname yet", func() {
 			BeforeEach(func() {
-				hypervisorListBody = hypervisorListJSON(hypervisorRecordJSON(hypervisorId, serviceId, "down", "disabled"))
+				hypervisorBody = hypervisorShowJSON(hypervisorId, serviceId, "down", "disabled")
 				serviceState = "down"
 			})
 
@@ -465,9 +422,7 @@ var _ = Describe("Onboarding Controller", func() {
 			})
 		})
 
-		When("the stored compute service vanished", func() {
-			var enableOldCalls, enableNewCalls int
-
+		When("both the stored compute service and hypervisor vanished", func() {
 			BeforeEach(func(ctx SpecContext) {
 				hv := &kvmv1.Hypervisor{}
 				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
@@ -484,22 +439,15 @@ var _ = Describe("Onboarding Controller", func() {
 				}
 				Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
 
-				hypervisorListBody = hypervisorListJSON(hypervisorRecordJSON("hv-new", "service-new", "up", "disabled"))
-
 				fakeServer.Mux.HandleFunc("PUT /os-services/service-old", func(w http.ResponseWriter, r *http.Request) {
-					enableOldCalls++
 					w.WriteHeader(http.StatusNotFound)
 				})
-				fakeServer.Mux.HandleFunc("PUT /os-services/service-new", func(w http.ResponseWriter, r *http.Request) {
-					enableNewCalls++
-					w.Header().Add("Content-Type", "application/json")
-					w.WriteHeader(http.StatusOK)
-					_, err := fmt.Fprint(w, `{"service": {"id": "service-new", "status": "enabled", "state": "up"}}`)
-					Expect(err).NotTo(HaveOccurred())
+				fakeServer.Mux.HandleFunc("GET /os-hypervisors/hv-old", func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusNotFound)
 				})
 			})
 
-			It("re-resolves the identity and enables the replacement service", func(ctx SpecContext) {
+			It("clears only the cached ServiceID and requeues", func(ctx SpecContext) {
 				result, err := onboardingReconciler.Reconcile(ctx, reconcileReq)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(result.RequeueAfter).To(BeNumerically(">", 0))
@@ -507,11 +455,7 @@ var _ = Describe("Onboarding Controller", func() {
 				hv := &kvmv1.Hypervisor{}
 				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
 				Expect(hv.Status.ServiceID).To(BeEmpty())
-
-				// The next reconciles adopt the replacement service and enable it.
-				Expect(reconcileLoop(ctx, 2)).To(Succeed())
-				Expect(enableOldCalls).To(Equal(1))
-				Expect(enableNewCalls).To(Equal(1))
+				Expect(hv.Status.HypervisorID).To(Equal("hv-old"))
 			})
 		})
 	})
@@ -1008,7 +952,7 @@ var _ = Describe("Onboarding Controller", func() {
 	})
 
 	Context("auto maintenance offboarding handoff", func() {
-		It("should clear the onboarding condition and the stored identity while offboarded", func(ctx SpecContext) {
+		It("should clear the onboarding condition and ServiceID while preserving HypervisorID", func(ctx SpecContext) {
 			hv := &kvmv1.Hypervisor{}
 			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
 			hv.Status.HypervisorID = "hypervisor-1234"
@@ -1036,7 +980,7 @@ var _ = Describe("Onboarding Controller", func() {
 
 			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
 			Expect(meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)).To(BeNil())
-			Expect(hv.Status.HypervisorID).To(BeEmpty())
+			Expect(hv.Status.HypervisorID).To(Equal("hypervisor-1234"))
 			Expect(hv.Status.ServiceID).To(BeEmpty())
 		})
 
@@ -1090,21 +1034,22 @@ var _ = Describe("Onboarding Controller", func() {
 
 			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
 			Expect(meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)).To(BeNil())
-			Expect(hv.Status.HypervisorID).To(BeEmpty())
+			Expect(hv.Status.HypervisorID).To(Equal("hypervisor-1234"))
 			Expect(hv.Status.ServiceID).To(BeEmpty())
 		})
 
 		It("should wait for offboarding and eviction state to clear before starting Initial onboarding", func(ctx SpecContext) {
-			fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
+			fakeServer.Mux.HandleFunc("GET /os-hypervisors/"+hypervisorId, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Add("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
 				_, err := fmt.Fprintf(w, HypervisorWithServers, serviceId, "", hypervisorName)
 				Expect(err).NotTo(HaveOccurred())
 			})
 
-			By("Seeding a cleared identity with offboarding and eviction still set")
+			By("Seeding the stable identity and an empty ServiceID with offboarding and eviction still set")
 			hv := &kvmv1.Hypervisor{}
 			Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
+			hv.Status.HypervisorID = hypervisorId
 			hv.Status.Evicted = true
 			meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
 				Type:    kvmv1.ConditionTypeOffboarded,

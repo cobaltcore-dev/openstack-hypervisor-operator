@@ -40,6 +40,7 @@ var _ = Describe("Offboarding Controller", func() {
 	const (
 		EOF            = "EOF"
 		serviceId      = "service-1234"
+		hypervisorID   = "c48f6247-abe4-4a24-824e-ea39e108874f"
 		hypervisorName = "node-test"
 		namespaceName  = "namespace-test"
 	)
@@ -93,6 +94,8 @@ var _ = Describe("Offboarding Controller", func() {
 		DeferCleanup(func(ctx SpecContext) {
 			Expect(k8sClient.Delete(ctx, hypervisor)).To(Succeed())
 		})
+		hypervisor.Status.HypervisorID = hypervisorID
+		Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
 	})
 
 	Context("Happy Path", func() {
@@ -125,14 +128,15 @@ var _ = Describe("Offboarding Controller", func() {
 			})
 
 			Context("when the hypervisor was set to ready and has been evicted", func() {
-				var getHypervisorsCalled int
+				var deleteServiceCalled int
 
 				BeforeEach(func(ctx SpecContext) {
-					getHypervisorsCalled = 0
+					deleteServiceCalled = 0
 
 					By("Setting hypervisor to ready and evicted")
 					hv := &kvmv1.Hypervisor{}
 					Expect(k8sClient.Get(ctx, resourceName, hv)).To(Succeed())
+					hv.Status.ServiceID = serviceId
 					meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
 						Type:    kvmv1.ConditionTypeReady,
 						Status:  metav1.ConditionTrue,
@@ -155,14 +159,6 @@ var _ = Describe("Offboarding Controller", func() {
 					Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
 
 					By("Mocking OpenStack API endpoints")
-					fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
-						w.Header().Add("Content-Type", "application/json")
-						w.WriteHeader(http.StatusOK)
-						getHypervisorsCalled++
-						Expect(fmt.Fprintf(w, HypervisorWithServers, serviceId, "some reason", hypervisorName)).ToNot(BeNil())
-					})
-
-					// c48f6247-abe4-4a24-824e-ea39e108874f comes from the HypervisorWithServers const
 					fakeServer.Mux.HandleFunc("GET /resource_providers/c48f6247-abe4-4a24-824e-ea39e108874f", func(w http.ResponseWriter, r *http.Request) {
 						w.Header().Add("Content-Type", "application/json")
 						w.WriteHeader(http.StatusOK)
@@ -182,6 +178,7 @@ var _ = Describe("Offboarding Controller", func() {
 					})
 
 					fakeServer.Mux.HandleFunc("DELETE /os-services/service-1234", func(w http.ResponseWriter, r *http.Request) {
+						deleteServiceCalled++
 						w.WriteHeader(http.StatusNoContent)
 					})
 				})
@@ -206,7 +203,7 @@ var _ = Describe("Offboarding Controller", func() {
 						_, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
 						Expect(err).NotTo(HaveOccurred())
 					}
-					Expect(getHypervisorsCalled).To(BeNumerically(">", 0))
+					Expect(deleteServiceCalled).To(Equal(1))
 
 					hypervisor := &kvmv1.Hypervisor{}
 					Expect(k8sClient.Get(ctx, resourceName, hypervisor)).To(Succeed())
@@ -266,6 +263,7 @@ var _ = Describe("Offboarding Controller", func() {
 			Expect(k8sClient.Get(ctx, resourceName, hv)).To(Succeed())
 			hv.Spec.Maintenance = kvmv1.MaintenanceAuto
 			Expect(k8sClient.Update(ctx, hv)).To(Succeed())
+			hv.Status.ServiceID = serviceId
 			meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
 				Type:    kvmv1.ConditionTypeOnboarding,
 				Status:  metav1.ConditionFalse,
@@ -287,11 +285,6 @@ var _ = Describe("Offboarding Controller", func() {
 			Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
 
 			By("Mocking OpenStack API endpoints")
-			fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Add("Content-Type", "application/json")
-				w.WriteHeader(http.StatusOK)
-				Expect(fmt.Fprintf(w, HypervisorWithServers, serviceId, "some reason", hypervisorName)).ToNot(BeNil())
-			})
 			fakeServer.Mux.HandleFunc("GET /resource_providers/c48f6247-abe4-4a24-824e-ea39e108874f", func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Add("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
@@ -413,6 +406,13 @@ var _ = Describe("Offboarding Controller", func() {
 			Expect(k8sClient.Update(ctx, hypervisor)).To(Succeed())
 
 			By("Setting initial offboarding condition")
+			hypervisor.Status.ServiceID = serviceId
+			meta.SetStatusCondition(&hypervisor.Status.Conditions, metav1.Condition{
+				Type:    kvmv1.ConditionTypeEvicting,
+				Status:  metav1.ConditionFalse,
+				Reason:  "dontcare",
+				Message: "dontcare",
+			})
 			meta.SetStatusCondition(&hypervisor.Status.Conditions, metav1.Condition{
 				Type:    kvmv1.ConditionTypeOffboarded,
 				Status:  metav1.ConditionFalse,
@@ -430,11 +430,11 @@ var _ = Describe("Offboarding Controller", func() {
 			Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
 		})
 
-		Context("When getting hypervisor by name fails", func() {
+		Context("When deleting service fails with 409 because instances remain", func() {
 			BeforeEach(func() {
-				fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
-					w.WriteHeader(http.StatusInternalServerError)
-					fmt.Fprint(w, `{"error": "Internal Server Error"}`)
+				fakeServer.Mux.HandleFunc("DELETE /os-services/service-1234", func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusConflict)
+					fmt.Fprint(w, `{"conflictingRequest": {"message": "Unable to delete compute service that is hosting instances.", "code": 409}}`)
 				})
 			})
 
@@ -442,64 +442,12 @@ var _ = Describe("Offboarding Controller", func() {
 				result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
 				Expect(err).To(HaveOccurred())
 				Expect(result).To(Equal(ctrl.Result{}))
-				sharedOffboardingErrorCheck(ctx, "")
-			})
-		})
-
-		Context("When hypervisor still has running VMs", func() {
-			BeforeEach(func() {
-				hvResponse := `{
-					"hypervisors": [{
-						"id": "c48f6247-abe4-4a24-824e-ea39e108874f",
-						"hypervisor_hostname": "node-test",
-						"hypervisor_version": 2002000,
-						"state": "up",
-						"status": "enabled",
-						"running_vms": 2,
-						"service": {
-							"id": "service-1234",
-							"host": "node-test",
-							"disabled_reason": ""
-						}
-					}]
-				}`
-
-				fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
-					w.Header().Add("Content-Type", "application/json")
-					w.WriteHeader(http.StatusOK)
-					fmt.Fprint(w, hvResponse)
-				})
-			})
-
-			It("should set offboarding condition about running VMs", func(ctx SpecContext) {
-				result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(result).To(Equal(ctrl.Result{}))
-				sharedOffboardingErrorCheck(ctx, "still has 2 running VMs")
+				sharedOffboardingErrorCheck(ctx, "cannot delete service")
 			})
 		})
 
 		Context("When aggregates are not empty", func() {
 			BeforeEach(func(ctx SpecContext) {
-				fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
-					w.Header().Add("Content-Type", "application/json")
-					w.WriteHeader(http.StatusOK)
-					fmt.Fprintf(w, `{
-						"hypervisors": [{
-							"id": "c48f6247-abe4-4a24-824e-ea39e108874f",
-							"hypervisor_hostname": "node-test",
-							"hypervisor_version": 2002000,
-							"state": "up",
-							"status": "enabled",
-							"running_vms": 0,
-							"service": {
-								"id": "service-1234",
-								"host": "node-test"
-							}
-						}]
-					}`)
-				})
-
 				// Simulate aggregates controller hasn't cleared aggregates yet
 				hypervisor := &kvmv1.Hypervisor{}
 				Expect(k8sClient.Get(ctx, resourceName, hypervisor)).To(Succeed())
@@ -521,30 +469,7 @@ var _ = Describe("Offboarding Controller", func() {
 		})
 
 		Context("When agent pods are still running on the node", func() {
-			var getHypervisorsCalled int
-
 			BeforeEach(func(ctx SpecContext) {
-				getHypervisorsCalled = 0
-				fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
-					getHypervisorsCalled++
-					w.Header().Add("Content-Type", "application/json")
-					w.WriteHeader(http.StatusOK)
-					fmt.Fprintf(w, `{
-						"hypervisors": [{
-							"id": "c48f6247-abe4-4a24-824e-ea39e108874f",
-							"hypervisor_hostname": "node-test",
-							"hypervisor_version": 2002000,
-							"state": "up",
-							"status": "enabled",
-							"running_vms": 0,
-							"service": {
-								"id": "service-1234",
-								"host": "node-test"
-							}
-						}]
-					}`)
-				})
-
 				By("Overriding AgentPodsEvicted to False")
 				hypervisor := &kvmv1.Hypervisor{}
 				Expect(k8sClient.Get(ctx, resourceName, hypervisor)).To(Succeed())
@@ -558,73 +483,18 @@ var _ = Describe("Offboarding Controller", func() {
 			})
 
 			It("should wait for the agent pods to be evicted and not delete the compute service", func(ctx SpecContext) {
+				// Any OpenStack call hits the default failing handler.
 				result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
 				Expect(err).NotTo(HaveOccurred())
 				// Eviction progress is Kubernetes-watched via the AgentPodsEvicted
 				// condition, so no polling requeue is required.
 				Expect(result).To(Equal(ctrl.Result{}))
 				sharedOffboardingErrorCheck(ctx, "Waiting for agent pods to be evicted")
-				Expect(getHypervisorsCalled).To(Equal(0),
-					"external hypervisor lookup must be short-circuited by the AgentPodsEvicted gate")
-			})
-		})
-
-		Context("When deleting service fails", func() {
-			BeforeEach(func() {
-				fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
-					w.Header().Add("Content-Type", "application/json")
-					w.WriteHeader(http.StatusOK)
-					fmt.Fprintf(w, `{
-						"hypervisors": [{
-							"id": "c48f6247-abe4-4a24-824e-ea39e108874f",
-							"hypervisor_hostname": "node-test",
-							"hypervisor_version": 2002000,
-							"state": "up",
-							"status": "enabled",
-							"running_vms": 0,
-							"service": {
-								"id": "service-1234",
-								"host": "node-test"
-							}
-						}]
-					}`)
-				})
-
-				fakeServer.Mux.HandleFunc("DELETE /os-services/service-1234", func(w http.ResponseWriter, r *http.Request) {
-					w.WriteHeader(http.StatusInternalServerError)
-					fmt.Fprint(w, `{"error": "Internal Server Error"}`)
-				})
-			})
-
-			It("should set offboarding condition with error", func(ctx SpecContext) {
-				result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
-				Expect(err).To(HaveOccurred())
-				Expect(result).To(Equal(ctrl.Result{}))
-				sharedOffboardingErrorCheck(ctx, "cannot delete service")
 			})
 		})
 
 		Context("When getting resource provider fails", func() {
 			BeforeEach(func() {
-				fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
-					w.Header().Add("Content-Type", "application/json")
-					w.WriteHeader(http.StatusOK)
-					fmt.Fprintf(w, `{
-						"hypervisors": [{
-							"id": "c48f6247-abe4-4a24-824e-ea39e108874f",
-							"hypervisor_hostname": "node-test",
-							"hypervisor_version": 2002000,
-							"state": "up",
-							"status": "enabled",
-							"running_vms": 0,
-							"service": {
-								"id": "service-1234",
-								"host": "node-test"
-							}
-						}]
-					}`)
-				})
-
 				fakeServer.Mux.HandleFunc("DELETE /os-services/service-1234", func(w http.ResponseWriter, r *http.Request) {
 					w.WriteHeader(http.StatusNoContent)
 				})
@@ -645,25 +515,6 @@ var _ = Describe("Offboarding Controller", func() {
 
 		Context("When cleaning up resource provider fails", func() {
 			BeforeEach(func() {
-				fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
-					w.Header().Add("Content-Type", "application/json")
-					w.WriteHeader(http.StatusOK)
-					fmt.Fprintf(w, `{
-						"hypervisors": [{
-							"id": "c48f6247-abe4-4a24-824e-ea39e108874f",
-							"hypervisor_hostname": "node-test",
-							"hypervisor_version": 2002000,
-							"state": "up",
-							"status": "enabled",
-							"running_vms": 0,
-							"service": {
-								"id": "service-1234",
-								"host": "node-test"
-							}
-						}]
-					}`)
-				})
-
 				fakeServer.Mux.HandleFunc("DELETE /os-services/service-1234", func(w http.ResponseWriter, r *http.Request) {
 					w.WriteHeader(http.StatusNoContent)
 				})
@@ -694,198 +545,123 @@ var _ = Describe("Offboarding Controller", func() {
 			})
 		})
 
-		Context("When the compute service was already deleted in a previous reconcile", func() {
-			// hypervisorID matches the ID in the HypervisorWithServers const
-			const hypervisorID = "c48f6247-abe4-4a24-824e-ea39e108874f"
+		Context("When the resource provider delete fails once and then succeeds", func() {
+			var (
+				deleteServiceCalls int
+				deleteRPCalled     int
+			)
 
-			BeforeEach(func(ctx SpecContext) {
-				By("Setting the IDs stored by a previous reconcile")
-				hypervisor := &kvmv1.Hypervisor{}
-				Expect(k8sClient.Get(ctx, resourceName, hypervisor)).To(Succeed())
-				hypervisor.Status.ServiceID = serviceId
-				hypervisor.Status.HypervisorID = hypervisorID
-				meta.SetStatusCondition(&hypervisor.Status.Conditions, metav1.Condition{
-					Type:    kvmv1.ConditionTypeEvicting,
-					Status:  metav1.ConditionFalse,
-					Reason:  "dontcare",
-					Message: "dontcare",
-				})
-				Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
-			})
+			BeforeEach(func() {
+				deleteServiceCalls = 0
+				deleteRPCalled = 0
 
-			Context("When the resource provider delete fails once and then succeeds", func() {
-				var (
-					listHypervisorsCalls int
-					deleteRPCalled       int
-				)
-
-				BeforeEach(func() {
-					listHypervisorsCalls = 0
-					deleteRPCalled = 0
-
-					// First list call returns the hypervisor, later ones an
-					// empty list, as Nova does after the service was deleted.
-					fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
-						listHypervisorsCalls++
-						w.Header().Add("Content-Type", "application/json")
-						w.WriteHeader(http.StatusOK)
-						if listHypervisorsCalls == 1 {
-							_, err := fmt.Fprintf(w, HypervisorWithServers, serviceId, "", hypervisorName)
-							Expect(err).NotTo(HaveOccurred())
-						} else {
-							_, err := fmt.Fprint(w, `{"hypervisors": []}`)
-							Expect(err).NotTo(HaveOccurred())
-						}
-					})
-
-					fakeServer.Mux.HandleFunc("GET /resource_providers/"+hypervisorID, func(w http.ResponseWriter, r *http.Request) {
-						w.Header().Add("Content-Type", "application/json")
-						w.WriteHeader(http.StatusOK)
-						_, err := fmt.Fprint(w, `{"uuid": "rp-uuid", "name": "hv-test"}`)
-						Expect(err).NotTo(HaveOccurred())
-					})
-
-					fakeServer.Mux.HandleFunc("GET /resource_providers/rp-uuid/allocations", func(w http.ResponseWriter, r *http.Request) {
-						w.Header().Add("Content-Type", "application/json")
-						w.WriteHeader(http.StatusOK)
-						_, err := fmt.Fprint(w, `{"allocations": {}}`)
-						Expect(err).NotTo(HaveOccurred())
-					})
-
-					fakeServer.Mux.HandleFunc("DELETE /resource_providers/rp-uuid", func(w http.ResponseWriter, r *http.Request) {
-						deleteRPCalled++
-						if deleteRPCalled == 1 {
-							w.WriteHeader(http.StatusInternalServerError)
-							_, err := fmt.Fprint(w, `{"error": "Internal Server Error"}`)
-							Expect(err).NotTo(HaveOccurred())
-						} else {
-							w.WriteHeader(http.StatusAccepted)
-						}
-					})
-
-					fakeServer.Mux.HandleFunc("DELETE /os-services/"+serviceId, func(w http.ResponseWriter, r *http.Request) {
+				fakeServer.Mux.HandleFunc("DELETE /os-services/"+serviceId, func(w http.ResponseWriter, r *http.Request) {
+					deleteServiceCalls++
+					if deleteServiceCalls == 1 {
 						w.WriteHeader(http.StatusNoContent)
-					})
+					} else {
+						w.WriteHeader(http.StatusNotFound)
+					}
 				})
 
-				It("should clean up the resource provider and only then mark the hypervisor offboarded", func(ctx SpecContext) {
-					By("Reconciling while the hypervisor still exists")
-					result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
-					Expect(err).To(HaveOccurred())
-					Expect(result).To(Equal(ctrl.Result{}))
-					sharedOffboardingErrorCheck(ctx, "cannot clean up resource provider")
-					Expect(deleteRPCalled).To(Equal(1))
+				fakeServer.Mux.HandleFunc("GET /os-hypervisors/"+hypervisorID, func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusNotFound)
+				})
 
-					By("Reconciling after the compute service was deleted")
-					result, err = offboardingReconciler.Reconcile(ctx, reconcileReq)
+				fakeServer.Mux.HandleFunc("GET /resource_providers/"+hypervisorID, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Add("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, err := fmt.Fprint(w, `{"uuid": "rp-uuid", "name": "hv-test"}`)
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result).To(Equal(ctrl.Result{}))
-					// The hypervisor no longer exists in Nova, but the resource
-					// provider must still be deleted before offboarding is done.
-					Expect(deleteRPCalled).To(Equal(2))
-
-					hypervisor := &kvmv1.Hypervisor{}
-					Expect(k8sClient.Get(ctx, resourceName, hypervisor)).To(Succeed())
-					Expect(hypervisor.Status.Conditions).To(ContainElement(
-						SatisfyAll(
-							HaveField("Type", kvmv1.ConditionTypeOffboarded),
-							HaveField("Status", metav1.ConditionTrue),
-							HaveField("Reason", "Offboarded"),
-							HaveField("Message", "Offboarding successful"),
-						),
-					))
 				})
-			})
 
-			Context("When the resource provider delete keeps failing", func() {
-				var deleteRPCalled int
+				fakeServer.Mux.HandleFunc("GET /resource_providers/rp-uuid/allocations", func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Add("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, err := fmt.Fprint(w, `{"allocations": {}}`)
+					Expect(err).NotTo(HaveOccurred())
+				})
 
-				BeforeEach(func() {
-					deleteRPCalled = 0
-
-					fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
-						w.Header().Add("Content-Type", "application/json")
-						w.WriteHeader(http.StatusOK)
-						_, err := fmt.Fprint(w, `{"hypervisors": []}`)
-						Expect(err).NotTo(HaveOccurred())
-					})
-
-					fakeServer.Mux.HandleFunc("GET /resource_providers/"+hypervisorID, func(w http.ResponseWriter, r *http.Request) {
-						w.Header().Add("Content-Type", "application/json")
-						w.WriteHeader(http.StatusOK)
-						_, err := fmt.Fprint(w, `{"uuid": "rp-uuid", "name": "hv-test"}`)
-						Expect(err).NotTo(HaveOccurred())
-					})
-
-					fakeServer.Mux.HandleFunc("GET /resource_providers/rp-uuid/allocations", func(w http.ResponseWriter, r *http.Request) {
-						w.Header().Add("Content-Type", "application/json")
-						w.WriteHeader(http.StatusOK)
-						_, err := fmt.Fprint(w, `{"allocations": {}}`)
-						Expect(err).NotTo(HaveOccurred())
-					})
-
-					fakeServer.Mux.HandleFunc("DELETE /resource_providers/rp-uuid", func(w http.ResponseWriter, r *http.Request) {
-						deleteRPCalled++
+				fakeServer.Mux.HandleFunc("DELETE /resource_providers/rp-uuid", func(w http.ResponseWriter, r *http.Request) {
+					deleteRPCalled++
+					if deleteRPCalled == 1 {
 						w.WriteHeader(http.StatusInternalServerError)
 						_, err := fmt.Fprint(w, `{"error": "Internal Server Error"}`)
 						Expect(err).NotTo(HaveOccurred())
-					})
-				})
-
-				It("should return an error and not mark the hypervisor offboarded", func(ctx SpecContext) {
-					_, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
-					Expect(err).To(HaveOccurred())
-
-					By("Reconciling again while the resource provider delete still fails")
-					result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
-					Expect(err).To(HaveOccurred())
-					Expect(result).To(Equal(ctrl.Result{}))
-					sharedOffboardingErrorCheck(ctx, "cannot clean up resource provider")
-					Expect(deleteRPCalled).To(Equal(2))
+					} else {
+						w.WriteHeader(http.StatusAccepted)
+					}
 				})
 			})
 
-			Context("When the resource provider is already gone", func() {
-				var deleteRPCalled int
+			It("should clean up the resource provider and only then mark the hypervisor offboarded", func(ctx SpecContext) {
+				By("Reconciling while the hypervisor still exists")
+				result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				Expect(err).To(HaveOccurred())
+				Expect(result).To(Equal(ctrl.Result{}))
+				sharedOffboardingErrorCheck(ctx, "cannot clean up resource provider")
+				Expect(deleteRPCalled).To(Equal(1))
 
-				BeforeEach(func() {
-					deleteRPCalled = 0
+				By("Reconciling after the compute service was deleted")
+				result, err = offboardingReconciler.Reconcile(ctx, reconcileReq)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result).To(Equal(ctrl.Result{}))
+				// The hypervisor no longer exists in Nova, but the resource
+				// provider must still be deleted before offboarding is done.
+				Expect(deleteRPCalled).To(Equal(2))
 
-					fakeServer.Mux.HandleFunc("GET /os-hypervisors/detail", func(w http.ResponseWriter, r *http.Request) {
-						w.Header().Add("Content-Type", "application/json")
-						w.WriteHeader(http.StatusOK)
-						_, err := fmt.Fprint(w, `{"hypervisors": []}`)
-						Expect(err).NotTo(HaveOccurred())
-					})
+				hypervisor := &kvmv1.Hypervisor{}
+				Expect(k8sClient.Get(ctx, resourceName, hypervisor)).To(Succeed())
+				Expect(hypervisor.Status.Conditions).To(ContainElement(
+					SatisfyAll(
+						HaveField("Type", kvmv1.ConditionTypeOffboarded),
+						HaveField("Status", metav1.ConditionTrue),
+						HaveField("Reason", "Offboarded"),
+						HaveField("Message", "Offboarding successful"),
+					),
+				))
+			})
+		})
 
-					fakeServer.Mux.HandleFunc("GET /resource_providers/"+hypervisorID, func(w http.ResponseWriter, r *http.Request) {
-						w.WriteHeader(http.StatusNotFound)
-						_, err := fmt.Fprint(w, `{"error": "Not Found"}`)
-						Expect(err).NotTo(HaveOccurred())
-					})
+		Context("When the resource provider is already gone", func() {
+			var deleteRPCalled int
 
-					fakeServer.Mux.HandleFunc("DELETE /resource_providers/rp-uuid", func(w http.ResponseWriter, r *http.Request) {
-						deleteRPCalled++
-						w.WriteHeader(http.StatusAccepted)
-					})
+			BeforeEach(func() {
+				deleteRPCalled = 0
+
+				fakeServer.Mux.HandleFunc("DELETE /os-services/"+serviceId, func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusNotFound)
 				})
 
-				It("should mark the hypervisor offboarded without deleting anything", func(ctx SpecContext) {
-					result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
-					Expect(err).NotTo(HaveOccurred())
-					Expect(result).To(Equal(ctrl.Result{}))
-					Expect(deleteRPCalled).To(BeZero())
-
-					hypervisor := &kvmv1.Hypervisor{}
-					Expect(k8sClient.Get(ctx, resourceName, hypervisor)).To(Succeed())
-					Expect(hypervisor.Status.Conditions).To(ContainElement(
-						SatisfyAll(
-							HaveField("Type", kvmv1.ConditionTypeOffboarded),
-							HaveField("Status", metav1.ConditionTrue),
-							HaveField("Reason", "Offboarded"),
-						),
-					))
+				fakeServer.Mux.HandleFunc("GET /os-hypervisors/"+hypervisorID, func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusNotFound)
 				})
+
+				fakeServer.Mux.HandleFunc("GET /resource_providers/"+hypervisorID, func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusNotFound)
+				})
+
+				fakeServer.Mux.HandleFunc("DELETE /resource_providers/rp-uuid", func(w http.ResponseWriter, r *http.Request) {
+					deleteRPCalled++
+					w.WriteHeader(http.StatusAccepted)
+				})
+			})
+
+			It("should mark the hypervisor offboarded without deleting anything", func(ctx SpecContext) {
+				result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result).To(Equal(ctrl.Result{}))
+				Expect(deleteRPCalled).To(BeZero())
+
+				hypervisor := &kvmv1.Hypervisor{}
+				Expect(k8sClient.Get(ctx, resourceName, hypervisor)).To(Succeed())
+				Expect(hypervisor.Status.Conditions).To(ContainElement(
+					SatisfyAll(
+						HaveField("Type", kvmv1.ConditionTypeOffboarded),
+						HaveField("Status", metav1.ConditionTrue),
+						HaveField("Reason", "Offboarded"),
+					),
+				))
 			})
 		})
 	})

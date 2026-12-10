@@ -24,7 +24,6 @@ import (
 	"net/http"
 
 	"github.com/gophercloud/gophercloud/v2"
-	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/services"
 	"github.com/gophercloud/gophercloud/v2/openstack/placement/v1/resourceproviders"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -108,41 +107,13 @@ func (r *HypervisorOffboardingReconciler) Reconcile(ctx context.Context, req ctr
 
 	// A still-running nova-compute agent would re-register the service we
 	// are about to delete, undoing the offboarding. This gate must be checked
-	// before any external OpenStack call so that ErrNoHypervisor cannot mark
-	// offboarding complete while agent pods are still running on the node.
+	// before any external OpenStack call so the service cannot be deleted
+	// while agent pods are still running on the node.
 	if !meta.IsStatusConditionTrue(hv.Status.Conditions, kvmv1.ConditionTypeAgentPodsEvicted) {
 		msg := "Waiting for agent pods (nova-compute, neutron) to be evicted from node"
 		if cond := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeAgentPodsEvicted); cond != nil && cond.Message != "" {
 			msg = "Waiting for agent pods to be evicted: " + cond.Message
 		}
-		return ctrl.Result{}, r.setOffboardingCondition(ctx, hv, msg)
-	}
-
-	hypervisor, err := openstack.GetHypervisorByName(ctx, r.computeClient, hostname, true)
-	if err != nil {
-		if errors.Is(err, openstack.ErrNoHypervisor) {
-			// Deleting the compute service also removed its hypervisor record,
-			// so only the resource provider may remain to be cleaned up.
-			if err := r.cleanupResourceProvider(ctx, hv.Status.HypervisorID); err != nil {
-				return ctrl.Result{}, errors.Join(err, r.setOffboardingCondition(ctx, hv, err.Error()))
-			}
-			return ctrl.Result{}, r.markOffboarded(ctx, hv)
-		}
-		return ctrl.Result{}, errors.Join(err, r.setOffboardingCondition(ctx, hv, fmt.Sprintf("cannot get hypervisor by name %s due to %s", hostname, err)))
-	}
-
-	// TODO: remove since RunningVMs is only available until micro-version 2.87, and also is updated asynchronously
-	// so it might be not accurate
-	if hypervisor.RunningVMs > 0 {
-		// Still running VMs, cannot delete the service
-		msg := fmt.Sprintf("Hypervisor is being offboarded, but still has %d running VMs", hypervisor.RunningVMs)
-		return ctrl.Result{}, r.setOffboardingCondition(ctx, hv, msg)
-	}
-
-	if hypervisor.Servers != nil && len(*hypervisor.Servers) > 0 {
-		// Still VMs assigned to the host, cannot delete the service
-		msg := fmt.Sprintf("Hypervisor is being offboarded, but still has %d assigned VMs, "+
-			"check with `openstack server list --all-projects --host %s`", len(*hypervisor.Servers), hostname)
 		return ctrl.Result{}, r.setOffboardingCondition(ctx, hv, msg)
 	}
 
@@ -156,13 +127,17 @@ func (r *HypervisorOffboardingReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, r.setOffboardingCondition(ctx, hv, msg)
 	}
 
-	err = services.Delete(ctx, r.computeClient, hypervisor.Service.ID).ExtractErr()
-	if err != nil && !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
-		msg := fmt.Sprintf("cannot delete service %s due to %v", hypervisor.Service.ID, err)
+	// Wait for HypervisorController to populate the stable HypervisorID.
+	if hv.Status.HypervisorID == "" {
+		return ctrl.Result{}, nil
+	}
+
+	if err := openstack.DeleteService(ctx, r.computeClient, hv.Status.ServiceID, hv.Status.HypervisorID); err != nil {
+		msg := fmt.Sprintf("cannot delete service due to %v", err)
 		return ctrl.Result{}, errors.Join(err, r.setOffboardingCondition(ctx, hv, msg))
 	}
 
-	if err := r.cleanupResourceProvider(ctx, hypervisor.ID); err != nil {
+	if err := r.cleanupResourceProvider(ctx, hv.Status.HypervisorID); err != nil {
 		return ctrl.Result{}, errors.Join(err, r.setOffboardingCondition(ctx, hv, err.Error()))
 	}
 
