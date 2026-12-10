@@ -134,7 +134,7 @@ func (hec *HypervisorMaintenanceController) reconcileComputeService(ctx context.
 				ForcedDown: &falseVal,
 			}
 			log.Info("Enabling hypervisor", "id", serviceId)
-			if _, err := services.Update(ctx, hec.computeClient, serviceId, enableService).Extract(); err != nil {
+			if _, err := openstack.UpdateService(ctx, hec.computeClient, serviceId, hv.Status.HypervisorID, enableService); err != nil {
 				err = fmt.Errorf("failed to enable hypervisor due to %w", err)
 				utils.SetApplyConfigurationStatusCondition(&statusCfg.Conditions,
 					*k8sacmetav1.Condition().
@@ -162,7 +162,7 @@ func (hec *HypervisorMaintenanceController) reconcileComputeService(ctx context.
 			}
 			// We need to disable the host as per spec
 			log.Info("Disabling hypervisor", "id", serviceId)
-			if _, err := services.Update(ctx, hec.computeClient, serviceId, disableService).Extract(); err != nil {
+			if _, err := openstack.UpdateService(ctx, hec.computeClient, serviceId, hv.Status.HypervisorID, disableService); err != nil {
 				err = fmt.Errorf("failed to disable hypervisor due to %w", err)
 				utils.SetApplyConfigurationStatusCondition(&statusCfg.Conditions,
 					*k8sacmetav1.Condition().

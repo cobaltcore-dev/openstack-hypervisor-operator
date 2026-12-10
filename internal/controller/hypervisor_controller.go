@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -47,6 +48,16 @@ import (
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/global"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/utils"
 )
+
+// hypervisorUUIDNamespace is the UUIDv5 namespace used by nova-compute-init
+// to derive /var/lib/nova/compute_id from the short node name.
+var hypervisorUUIDNamespace = uuid.MustParse("408adaa7-5ff0-4740-b8c8-c46f79f09080") //nolint:forbidigo // Go 1.27 stdlib uuid has no UUIDv5 support.
+
+func hypervisorIDFromHostname(hostname string) string {
+	short, _, _ := strings.Cut(hostname, ".")
+	// NewSHA1 is UUIDv5. It matches nova-compute-init's uuid.uuid5().
+	return uuid.NewSHA1(hypervisorUUIDNamespace, []byte(short)).String() //nolint:forbidigo // Go 1.27 stdlib uuid has no UUIDv5 support.
+}
 
 const (
 	labelLifecycleMode       = "cobaltcore.cloud.sap/node-hypervisor-lifecycle"
@@ -129,7 +140,8 @@ func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request)
 			}
 		}
 
-		statusCfg := apiv1.HypervisorStatus()
+		statusCfg := apiv1.HypervisorStatus().
+			WithHypervisorID(hypervisorIDFromHostname(node.Name))
 		if ip := cmp.Or(newInternalIP, hypervisor.Status.InternalIP); ip != "" {
 			statusCfg.WithInternalIP(ip)
 		}
@@ -202,6 +214,14 @@ func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	if err := hv.Create(ctx, hypervisor); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	statusCfg := apiv1.HypervisorStatus().
+		WithHypervisorID(hypervisorIDFromHostname(node.Name))
+	if err := hv.Status().Apply(ctx,
+		apiv1.Hypervisor(hypervisor.Name).WithStatus(statusCfg),
+		k8sclient.ForceOwnership, k8sclient.FieldOwner(HypervisorControllerName)); err != nil {
 		return ctrl.Result{}, err
 	}
 

@@ -65,9 +65,9 @@ func (tc *TraitsController) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, nil
 	}
 
-	// ensure hypervisorID is set; if it was cleared, prune the traits state
+	// ensure hypervisorID and serviceID are set; if cleared, prune the traits state
 	// this controller owns so Handover re-syncs the new resource provider.
-	if hv.Status.HypervisorID == "" {
+	if hv.Status.HypervisorID == "" || hv.Status.ServiceID == "" {
 		if len(hv.Status.Traits) > 0 ||
 			meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeTraitsUpdated) != nil {
 			err := tc.Status().Apply(ctx,

@@ -39,7 +39,6 @@ import (
 
 	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack/blockstorage/v3/volumes"
-	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/hypervisors"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/servers"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/services"
 	"github.com/gophercloud/gophercloud/v2/openstack/image/v2/images"
@@ -103,9 +102,8 @@ func (r *OnboardingController) Reconcile(ctx context.Context, req ctrl.Request) 
 	computeHost := hv.Name
 
 	// Build the status apply config upfront; sub-functions mutate it.
-	// HypervisorID and ServiceID are always retained so they are never pruned.
+	// ServiceID is always retained so it is never pruned.
 	statusCfg := apiv1.HypervisorStatus().
-		WithHypervisorID(hv.Status.HypervisorID).
 		WithServiceID(hv.Status.ServiceID)
 	// Seed the Onboarding condition this controller owns so it is not pruned.
 	if c := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding); c != nil {
@@ -134,10 +132,10 @@ func (r *OnboardingController) Reconcile(ctx context.Context, req ctrl.Request) 
 				return ctrl.Result{}, nil
 			}
 			if meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding) == nil &&
-				hv.Status.HypervisorID == "" && hv.Status.ServiceID == "" {
+				hv.Status.ServiceID == "" {
 				return ctrl.Result{}, nil
 			}
-			statusCfg.WithHypervisorID("").WithServiceID("")
+			statusCfg.WithServiceID("")
 			statusCfg.Conditions = nil
 			return ctrl.Result{}, apply()
 		}
@@ -156,16 +154,21 @@ func (r *OnboardingController) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, nil
 	}
 
+	// Wait for HypervisorController to populate the stable HypervisorID.
+	if hv.Status.HypervisorID == "" {
+		return ctrl.Result{}, nil
+	}
+
 	// We bail here out, because the openstack api is not the best to poll
-	if hv.Status.HypervisorID == "" || hv.Status.ServiceID == "" {
-		hypervisorID, serviceID, err := r.lookupNovaProperties(ctx, hv)
+	if hv.Status.ServiceID == "" {
+		serviceID, err := r.lookupServiceID(ctx, hv.Status.HypervisorID)
 		if err != nil {
 			if errors.Is(err, errRequeue) {
 				return ctrl.Result{RequeueAfter: r.getRequeueInterval()}, nil
 			}
 			return ctrl.Result{}, err
 		}
-		statusCfg.WithHypervisorID(hypervisorID).WithServiceID(serviceID)
+		statusCfg.WithServiceID(serviceID)
 		utils.SetApplyConfigurationStatusCondition(&statusCfg.Conditions,
 			*k8sacmetav1.Condition().
 				WithType(kvmv1.ConditionTypeOnboarding).
@@ -274,22 +277,18 @@ func (r *OnboardingController) initialOnboarding(ctx context.Context, hv *kvmv1.
 		Status:     services.ServiceEnabled,
 		ForcedDown: &falseVal,
 	}
-	result := services.Update(ctx, r.computeClient, hv.Status.ServiceID, opts)
-	if result.Err != nil {
-		if gophercloud.ResponseCodeIs(result.Err, http.StatusNotFound) {
+	svc, err := openstack.UpdateService(ctx, r.computeClient, hv.Status.ServiceID, hv.Status.HypervisorID, opts)
+	if err != nil {
+		if gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
 			r.resetNovaIdentity(statusCfg, "nova-compute service vanished; re-resolving identity")
 			if err := apply(); err != nil {
 				return err
 			}
 			return errRequeue
 		}
-		return result.Err
-	}
-
-	svc, err := result.Extract()
-	if err != nil {
 		return err
 	}
+	statusCfg.WithServiceID(svc.ID)
 	if svc.State != "up" {
 		return errNoLiveService
 	}
@@ -524,42 +523,24 @@ func (r *OnboardingController) deleteOrphanedTestVolumes(ctx context.Context) er
 	return errors.Join(errs...)
 }
 
-func (r *OnboardingController) lookupNovaProperties(ctx context.Context, hv *kvmv1.Hypervisor) (hypervisorID, serviceID string, err error) {
-	hypervisorAddress := hv.Labels[corev1.LabelHostname]
-	if hypervisorAddress == "" {
-		return "", "", errRequeue
+// lookupServiceID resolves the compute service that belongs to the stable
+// hypervisor ID. A missing hypervisor or service means the agent has not
+// registered yet, which is a normal transient state during onboarding.
+func (r *OnboardingController) lookupServiceID(ctx context.Context, hypervisorID string) (string, error) {
+	serviceID, err := openstack.CurrentServiceID(ctx, r.computeClient, hypervisorID)
+	if gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+		return "", errRequeue
 	}
-
-	shortHypervisorAddress, _, _ := strings.Cut(hypervisorAddress, ".")
-
-	hypervisorQuery := hypervisors.ListOpts{HypervisorHostnamePattern: &shortHypervisorAddress}
-	hypervisorPages, err := hypervisors.List(r.computeClient, hypervisorQuery).AllPages(ctx)
 	if err != nil {
-		if gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
-			return "", "", errRequeue
-		}
-		return "", "", err
+		return "", err
 	}
-
-	hs, err := hypervisors.ExtractHypervisors(hypervisorPages)
-	if err != nil {
-		return "", "", err
-	}
-
-	for _, h := range hs {
-		short, _, _ := strings.Cut(h.HypervisorHostname, ".")
-		if short == shortHypervisorAddress {
-			return h.ID, h.Service.ID, nil
-		}
-	}
-
-	return "", "", errRequeue
+	return serviceID, nil
 }
 
 func (r *OnboardingController) waitForNovaService(hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) (ctrl.Result, error) {
 	message := "Waiting for the nova-compute service to report up"
 	status := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)
-	if status == nil || status.Message != message {
+	if status == nil || status.Message != message || (statusCfg.ServiceID != nil && *statusCfg.ServiceID != hv.Status.ServiceID) {
 		utils.SetApplyConfigurationStatusCondition(&statusCfg.Conditions,
 			*k8sacmetav1.Condition().
 				WithType(kvmv1.ConditionTypeOnboarding).
@@ -574,7 +555,7 @@ func (r *OnboardingController) waitForNovaService(hv *kvmv1.Hypervisor, statusCf
 }
 
 func (r *OnboardingController) resetNovaIdentity(statusCfg *apiv1.HypervisorStatusApplyConfiguration, message string) {
-	statusCfg.WithHypervisorID("").WithServiceID("")
+	statusCfg.WithServiceID("")
 	utils.SetApplyConfigurationStatusCondition(&statusCfg.Conditions,
 		*k8sacmetav1.Condition().
 			WithType(kvmv1.ConditionTypeOnboarding).
