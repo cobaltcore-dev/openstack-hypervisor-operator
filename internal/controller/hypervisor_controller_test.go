@@ -103,6 +103,25 @@ var _ = Describe("Hypervisor Controller", func() {
 			Expect(hypervisor.Spec.Aggregates).To(BeEmpty())
 			Expect(hypervisor.Spec.LifecycleEnabled).To(BeFalse())
 			Expect(hypervisor.Spec.SkipTests).To(BeFalse()) // Doesn't really matter with lifecycle disabled
+			Expect(hypervisor.Status.HypervisorID).To(Equal(hypervisorIDFromHostname(resource.Name)))
+		})
+
+		It("should derive HypervisorID matching nova-compute-init", func() {
+			Expect(hypervisorIDFromHostname("test-host")).To(Equal("48ec58ca-b5a7-553f-a713-45a301f09af1"))
+			Expect(hypervisorIDFromHostname("test-host.cc.eu-de-1.cloud.sap")).To(Equal("48ec58ca-b5a7-553f-a713-45a301f09af1"))
+		})
+
+		It("should restore the stable HypervisorID if it was cleared", func(ctx SpecContext) {
+			hypervisor := &kvmv1.Hypervisor{}
+			Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
+			hypervisor.Status.HypervisorID = ""
+			Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
+
+			_, err := hypervisorController.Reconcile(ctx, ctrl.Request{Name: resource.Name})
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
+			Expect(hypervisor.Status.HypervisorID).To(Equal(hypervisorIDFromHostname(resource.Name)))
 		})
 
 		When("the aggregate annotation is set but empty", func() {
