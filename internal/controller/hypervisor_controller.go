@@ -18,6 +18,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -34,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8sacmetav1 "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	k8sclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -41,6 +43,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
+	apiv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/applyconfigurations/api/v1"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/global"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/utils"
 )
@@ -118,27 +121,34 @@ func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 
 		// Then, compute and persist any status changes derived from the Node.
-		statusBase := hypervisor.DeepCopy()
-
-		// transfer internal IP
+		var newInternalIP string
 		for _, address := range node.Status.Addresses {
-			if address.Type == corev1.NodeInternalIP && hypervisor.Status.InternalIP != address.Address {
-				hypervisor.Status.InternalIP = address.Address
+			if address.Type == corev1.NodeInternalIP {
+				newInternalIP = address.Address
 				break
 			}
 		}
 
+		statusCfg := apiv1.HypervisorStatus()
+		if ip := cmp.Or(newInternalIP, hypervisor.Status.InternalIP); ip != "" {
+			statusCfg.WithInternalIP(ip)
+		}
+
+		// Seed Terminating if already set so SSA does not prune it.
+		if c := meta.FindStatusCondition(hypervisor.Status.Conditions, kvmv1.ConditionTypeTerminating); c != nil {
+			statusCfg.WithConditions(utils.ConditionFromStatus(*c))
+		}
 		// update terminating condition — fired by either the legacy gardener
 		// node condition or the node's deletion timestamp (gardener's future path)
 		nodeTerminationCondition := FindNodeStatusCondition(node.Status.Conditions, "Terminating")
 		if (nodeTerminationCondition != nil && nodeTerminationCondition.Status == corev1.ConditionTrue) ||
 			!node.DeletionTimestamp.IsZero() {
-			meta.SetStatusCondition(&hypervisor.Status.Conditions, metav1.Condition{
-				Type:    kvmv1.ConditionTypeTerminating,
-				Status:  metav1.ConditionTrue,
-				Reason:  kvmv1.ConditionReasonTerminating,
-				Message: "Node is terminating",
-			})
+			utils.SetApplyConfigurationStatusCondition(&statusCfg.Conditions,
+				*k8sacmetav1.Condition().
+					WithType(kvmv1.ConditionTypeTerminating).
+					WithStatus(metav1.ConditionTrue).
+					WithReason(kvmv1.ConditionReasonTerminating).
+					WithMessage("Node is terminating"))
 		}
 
 		// Only evaluate after VM eviction; a spurious True on a fresh node
@@ -146,43 +156,34 @@ func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request)
 		var statusRequeueAfter time.Duration
 		offboarding := hypervisor.Spec.Maintenance == kvmv1.MaintenanceTermination ||
 			hypervisor.Spec.Maintenance == kvmv1.MaintenanceAuto
-		if offboarding &&
-			meta.IsStatusConditionFalse(hypervisor.Status.Conditions, kvmv1.ConditionTypeEvicting) &&
-			nodeHasOffboardingTaint(node) {
-			cond, err := hv.computeAgentPodsEvictedCondition(ctx, log, node.Name)
-			if err != nil {
-				return ctrl.Result{}, fmt.Errorf("failed to compute %s condition: %w", kvmv1.ConditionTypeAgentPodsEvicted, err)
+		if offboarding {
+			// Omit outside offboarding so SSA prunes any stale True before the next round.
+			if c := meta.FindStatusCondition(hypervisor.Status.Conditions, kvmv1.ConditionTypeAgentPodsEvicted); c != nil {
+				statusCfg.WithConditions(utils.ConditionFromStatus(*c))
 			}
-			meta.SetStatusCondition(&hypervisor.Status.Conditions, cond)
-			if cond.Status == metav1.ConditionFalse {
-				// No pod watch — rely on periodic requeue.
-				statusRequeueAfter = defaultPollTime
+			if meta.IsStatusConditionFalse(hypervisor.Status.Conditions, kvmv1.ConditionTypeEvicting) &&
+				nodeHasOffboardingTaint(node) {
+				cond, err := hv.computeAgentPodsEvictedCondition(ctx, log, node.Name)
+				if err != nil {
+					return ctrl.Result{}, fmt.Errorf("failed to compute %s condition: %w", kvmv1.ConditionTypeAgentPodsEvicted, err)
+				}
+				utils.SetApplyConfigurationStatusCondition(&statusCfg.Conditions,
+					*k8sacmetav1.Condition().
+						WithType(cond.Type).
+						WithStatus(cond.Status).
+						WithReason(cond.Reason).
+						WithMessage(cond.Message))
+				if cond.Status == metav1.ConditionFalse {
+					// No pod watch — rely on periodic requeue.
+					statusRequeueAfter = defaultPollTime
+				}
 			}
 		}
-		if !offboarding && meta.FindStatusCondition(hypervisor.Status.Conditions, kvmv1.ConditionTypeAgentPodsEvicted) != nil {
-			// Do not let a stale True authorize the next offboarding round.
-			meta.RemoveStatusCondition(&hypervisor.Status.Conditions, kvmv1.ConditionTypeAgentPodsEvicted)
-		}
 
-		if !equality.Semantic.DeepEqual(hypervisor, statusBase) {
-			// Capture values to apply - only mutate fields this controller owns
-			newInternalIP := hypervisor.Status.InternalIP
-			terminatingCondition := meta.FindStatusCondition(hypervisor.Status.Conditions, kvmv1.ConditionTypeTerminating)
-			agentPodsCondition := meta.FindStatusCondition(hypervisor.Status.Conditions, kvmv1.ConditionTypeAgentPodsEvicted)
-
-			if err := utils.PatchHypervisorStatusWithRetry(ctx, hv.Client, hypervisor.Name, HypervisorControllerName, func(h *kvmv1.Hypervisor) {
-				h.Status.InternalIP = newInternalIP
-				if terminatingCondition != nil {
-					meta.SetStatusCondition(&h.Status.Conditions, *terminatingCondition)
-				}
-				if agentPodsCondition != nil {
-					meta.SetStatusCondition(&h.Status.Conditions, *agentPodsCondition)
-				} else {
-					meta.RemoveStatusCondition(&h.Status.Conditions, kvmv1.ConditionTypeAgentPodsEvicted)
-				}
-			}); err != nil {
-				return ctrl.Result{}, err
-			}
+		if err := hv.Status().Apply(ctx,
+			apiv1.Hypervisor(hypervisor.Name).WithStatus(statusCfg),
+			k8sclient.ForceOwnership, k8sclient.FieldOwner(HypervisorControllerName)); err != nil {
+			return ctrl.Result{}, err
 		}
 
 		return ctrl.Result{RequeueAfter: statusRequeueAfter}, nil

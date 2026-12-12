@@ -443,6 +443,49 @@ var _ = Describe("Hypervisor Controller", func() {
 		})
 	})
 
+	Context("When the node loses its internal IP", func() {
+		It("should keep the previously stored internal IP in the hypervisor status", func(ctx SpecContext) {
+			By("reconciling to create the Hypervisor")
+			_, err := hypervisorController.Reconcile(ctx, ctrl.Request{
+				Name: resource.Name,
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			By("setting the node internal IP and reconciling")
+			node := &corev1.Node{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resource.Name}, node)).To(Succeed())
+			node.Status.Addresses = []corev1.NodeAddress{
+				{Type: corev1.NodeInternalIP, Address: "192.168.1.100"},
+				{Type: corev1.NodeHostName, Address: "test-host"},
+			}
+			Expect(k8sClient.Status().Update(ctx, node)).To(Succeed())
+
+			_, err = hypervisorController.Reconcile(ctx, ctrl.Request{
+				Name: resource.Name,
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			hypervisor := &kvmv1.Hypervisor{}
+			Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
+			Expect(hypervisor.Status.InternalIP).To(Equal("192.168.1.100"))
+
+			By("removing the internal IP from the node addresses and reconciling again")
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resource.Name}, node)).To(Succeed())
+			node.Status.Addresses = []corev1.NodeAddress{
+				{Type: corev1.NodeHostName, Address: "test-host"},
+			}
+			Expect(k8sClient.Status().Update(ctx, node)).To(Succeed())
+
+			_, err = hypervisorController.Reconcile(ctx, ctrl.Request{
+				Name: resource.Name,
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
+			Expect(hypervisor.Status.InternalIP).To(Equal("192.168.1.100"))
+		})
+	})
+
 	Context("AgentPodsEvicted condition", func() {
 		var agentNamespace string
 
@@ -709,6 +752,46 @@ var _ = Describe("Hypervisor Controller", func() {
 						HaveField("Message", ContainSubstring("nova-compute-deleting")),
 					),
 				))
+			})
+		})
+
+		When("auto maintenance ends after AgentPodsEvicted was set", func() {
+			BeforeEach(func(ctx SpecContext) {
+				// Switch from MaintenanceTermination (immutable) to MaintenanceAuto
+				// by recreating the Hypervisor in auto maintenance.
+				Expect(k8sClient.Delete(ctx, &kvmv1.Hypervisor{Name: resource.Name})).To(Succeed())
+				_, err := hypervisorController.Reconcile(ctx, ctrl.Request{Name: resource.Name})
+				Expect(err).NotTo(HaveOccurred())
+
+				hypervisor := &kvmv1.Hypervisor{}
+				Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
+				hypervisor.Spec.Maintenance = kvmv1.MaintenanceAuto
+				hypervisor.Spec.LifecycleEnabled = true
+				Expect(k8sClient.Update(ctx, hypervisor)).To(Succeed())
+				meta.SetStatusCondition(&hypervisor.Status.Conditions, metav1.Condition{
+					Type:   kvmv1.ConditionTypeEvicting,
+					Status: metav1.ConditionFalse,
+					Reason: kvmv1.ConditionReasonSucceeded,
+				})
+				Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
+
+				_, err = hypervisorController.Reconcile(ctx, ctrl.Request{Name: resource.Name})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
+				Expect(meta.IsStatusConditionTrue(hypervisor.Status.Conditions, kvmv1.ConditionTypeAgentPodsEvicted)).To(BeTrue())
+			})
+
+			It("should prune AgentPodsEvicted once maintenance is unset", func(ctx SpecContext) {
+				hypervisor := &kvmv1.Hypervisor{}
+				Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
+				hypervisor.Spec.Maintenance = kvmv1.MaintenanceUnset
+				Expect(k8sClient.Update(ctx, hypervisor)).To(Succeed())
+
+				_, err := hypervisorController.Reconcile(ctx, ctrl.Request{Name: resource.Name})
+				Expect(err).NotTo(HaveOccurred())
+
+				Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
+				Expect(meta.FindStatusCondition(hypervisor.Status.Conditions, kvmv1.ConditionTypeAgentPodsEvicted)).To(BeNil())
 			})
 		})
 	})
