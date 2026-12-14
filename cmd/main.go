@@ -20,16 +20,17 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/tls"
-	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	gruntime "runtime"
-	"strconv"
 	"strings"
-	"time"
 
+	"github.com/earthboundkid/flagx/v2"
+	"github.com/itzg/go-flagsfiller"
 	"github.com/sapcc/go-api-declarations/bininfo"
+
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
@@ -56,7 +57,6 @@ import (
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/eviction"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/ready"
-	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/global"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/logger"
 
 	// +kubebuilder:scaffold:imports
@@ -78,6 +78,51 @@ func init() {
 	utilruntime.Must(cmapi.AddToScheme(scheme))
 }
 
+type options struct {
+	Shared        controller.Shared `flatten:"true"`
+	Certificate   controller.CertificateOptions
+	Eviction      eviction.Options
+	NodeLifecycle controller.NodeLifecycleOptions `flatten:"true"`
+}
+
+func newParser(cfg any, fs *flag.FlagSet) (*flag.FlagSet, error) {
+	controller := flag.NewFlagSet("controller", flag.ContinueOnError)
+	filler := flagsfiller.New(flagsfiller.WithEnv(""), flagsfiller.NoSetFromEnv())
+	if err := filler.Fill(controller, cfg); err != nil {
+		return nil, err
+	}
+	var bindErr error
+	controller.VisitAll(func(f *flag.Flag) {
+		// flagx derives env names from flags and does not track aliases.
+		env := strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))
+		if !strings.HasSuffix(f.Usage, " (env "+env+")") {
+			bindErr = fmt.Errorf("flag %s uses an unsupported alias or environment name", f.Name)
+			return
+		}
+		if fs.Lookup(f.Name) != nil {
+			bindErr = fmt.Errorf("flag %s is already registered", f.Name)
+			return
+		}
+		fs.Var(f.Value, f.Name, f.Usage)
+	})
+	if bindErr != nil {
+		return nil, bindErr
+	}
+	return controller, nil
+}
+
+func parseEnv(fs, controller *flag.FlagSet) error {
+	env := flag.NewFlagSet("environment", flag.ContinueOnError)
+	env.SetOutput(io.Discard)
+	env.Usage = func() {}
+	for f, seen := range flagx.All(fs) {
+		if !seen && controller.Lookup(f.Name) != nil {
+			env.Var(f.Value, f.Name, f.Usage)
+		}
+	}
+	return flagx.ParseEnv(env, "")
+}
+
 func main() {
 	var version bool
 	var metricsAddr string
@@ -86,52 +131,14 @@ func main() {
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var tlsOpts []func(*tls.Config)
-	var certificateNamespace string
-	var certificateIssuerName string
-	var certificateInterfaceIncludeRegex string
-	var certificateInterfaceExcludeRegex string
-	var onboardingTimeout time.Duration
-
-	flag.BoolVar(&version, "version", false,
-		"Print the version and exit.")
+	var cfg options
+	flag.BoolVar(&version, "version", false, "Print the version and exit.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
-	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
-		"Enable leader election for controller manager. "+
-			"Enabling this will ensure there is only one active controller manager.")
-	flag.BoolVar(&secureMetrics, "metrics-secure", true,
-		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
-	flag.BoolVar(&enableHTTP2, "enable-http2", false,
-		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
-	flag.StringVar(&global.LabelSelector, "label-selector", "", "Label selector to filter watched resources (namely nodes).")
-
-	var agentNamespacesFlag string
-	flag.StringVar(&agentNamespacesFlag, "agent-namespaces", "",
-		"Comma-separated list of namespaces to search for agent pods (nova-compute, neutron) during offboarding.")
-
-	flag.IntVar(&global.EvictionConcurrency, "eviction-concurrency", 1,
-		"Default maximum number of VM migrations to run concurrently while draining a hypervisor. Defaults to 1 (serial).")
-
-	var evictionTraitConcurrencyFlag string
-	flag.StringVar(&evictionTraitConcurrencyFlag, "eviction-trait-concurrency", "",
-		"Comma-separated TRAIT=N overrides for per-host migration concurrency, e.g. "+
-			"CUSTOM_HANA_EXCLUSIVE_HOST=1,CUSTOM_FOO=2. The lowest matching trait limit wins.")
-
-	flag.DurationVar(&onboardingTimeout, "onboarding-timeout", time.Hour,
-		"Maximum duration an onboarding attempt may stay in progress before the Node is deleted to trigger replacement. 0 disables the timeout.")
-
-	flag.StringVar(&certificateNamespace, "certificate-namespace", "monsoon3", "The namespace for the certificates. ")
-	flag.StringVar(&certificateIssuerName, "certificate-issuer-name", "nova-hypervisor-agents-ca-issuer",
-		"Name of the certificate issuer.")
-	flag.StringVar(&certificateInterfaceIncludeRegex, "certificate-interface-include-regex", `^vlan_[0-9]+$`,
-		"Regular expression matching node interface names from the projectcalico.org/Interfaces annotation "+
-			"whose IP addresses are added to the hypervisor certificate. "+
-			"An empty expression includes all interfaces.")
-	flag.StringVar(&certificateInterfaceExcludeRegex, "certificate-interface-exclude-regex", "",
-		"Regular expression matching node interface names whose IP addresses are excluded "+
-			"from the hypervisor certificate. Applied after the include expression; "+
-			"an empty expression excludes no interfaces.")
+	flag.BoolVar(&enableLeaderElection, "leader-elect", false, "Enable leader election for controller manager.")
+	flag.BoolVar(&secureMetrics, "metrics-secure", true, "Serve the metrics endpoint over HTTPS.")
+	flag.BoolVar(&enableHTTP2, "enable-http2", false, "Enable HTTP/2 for the metrics and webhook servers.")
 
 	opts := ctrlzap.Options{
 		Development:     true,
@@ -141,77 +148,32 @@ func main() {
 	}
 
 	opts.BindFlags(flag.CommandLine)
-	flag.Parse()
 
-	// Handle --version before validating required runtime flags so that
-	// `./manager --version` works without providing --agent-namespaces.
+	fields, err := newParser(&cfg, flag.CommandLine)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "invalid configuration: %v\n", err)
+		os.Exit(1)
+	}
+	flag.Parse()
 	if version {
 		fmt.Printf("%s %s (%s/%s) %s\n",
 			bininfo.Component(), bininfo.VersionOr("devel"), gruntime.GOOS, gruntime.GOARCH,
 			bininfo.CommitOr("edge"))
-		os.Exit(0)
+		return
 	}
-
-	if agentNamespacesFlag != "" {
-		// Deduplicate. Without this, repeated entries (e.g. from templated
-		// values) would cause redundant pod-list calls and inflate the
-		// AgentPodsEvicted condition message with duplicate pod names.
-		seen := map[string]struct{}{}
-		for ns := range strings.SplitSeq(agentNamespacesFlag, ",") {
-			ns = strings.TrimSpace(ns)
-			if ns == "" {
-				continue
-			}
-			if _, ok := seen[ns]; ok {
-				continue
-			}
-			seen[ns] = struct{}{}
-			global.AgentNamespaces = append(global.AgentNamespaces, ns)
-		}
-	}
-
-	if len(global.AgentNamespaces) == 0 {
-		setupLog.Error(errors.New("--agent-namespaces is required"), "invalid configuration")
-		os.Exit(1)
-	}
-
-	if global.EvictionConcurrency < 1 {
-		setupLog.Error(errors.New("--eviction-concurrency must be >= 1"), "invalid configuration")
-		os.Exit(1)
-	}
-
-	if onboardingTimeout < 0 {
-		setupLog.Error(errors.New("--onboarding-timeout must be >= 0"), "invalid configuration")
-		os.Exit(1)
-	}
-
-	for entry := range strings.SplitSeq(evictionTraitConcurrencyFlag, ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		trait, value, ok := strings.Cut(entry, "=")
-		trait = strings.TrimSpace(trait)
-		n, err := strconv.Atoi(strings.TrimSpace(value))
-		if !ok || trait == "" || err != nil || n < 1 {
-			setupLog.Error(errors.New("invalid --eviction-trait-concurrency entry: "+entry),
-				"invalid configuration", "expected", "TRAIT=N with N >= 1")
-			os.Exit(1)
-		}
-		global.EvictionTraitConcurrency[trait] = n
-	}
-
-	if certificateIssuerName == "" {
-		setupLog.Error(errors.New("certificate-issuer-name cannot be empty"), "invalid certificate issuer name")
-		os.Exit(1)
-	}
-
-	if certificateNamespace == "" {
-		setupLog.Error(errors.New("certificate-namespace cannot be empty"), "invalid certificate namespace")
+	if err := parseEnv(flag.CommandLine, fields); err != nil {
+		fmt.Fprintf(os.Stderr, "invalid configuration: %v\n", err)
 		os.Exit(1)
 	}
 
 	ctrl.SetLogger(ctrlzap.New(ctrlzap.UseFlagOptions(&opts)))
+
+	for _, validate := range []func() error{cfg.Shared.Validate, cfg.Eviction.Validate, cfg.Certificate.Validate, cfg.NodeLifecycle.Validate} {
+		if err := validate(); err != nil {
+			setupLog.Error(err, "invalid configuration")
+			os.Exit(1)
+		}
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -280,9 +242,9 @@ func main() {
 			&policyv1.PodDisruptionBudget{}: maintenanceCacheConfig,
 		},
 	}
-	if global.LabelSelector != "" {
-		setupLog.Info("setting up cache with label selector", "selector", global.LabelSelector)
-		selector, err := labels.Parse(global.LabelSelector)
+	if cfg.Shared.LabelSelector != "" {
+		setupLog.Info("setting up cache with label selector", "selector", cfg.Shared.LabelSelector)
+		selector, err := labels.Parse(cfg.Shared.LabelSelector)
 		if err != nil {
 			setupLog.Error(err, "unable to parse label selector")
 			os.Exit(1)
@@ -293,7 +255,7 @@ func main() {
 
 		h := sha256.New()
 		h.Write([]byte(leaderElectionID)) // Seed it with something "unique" to the project
-		h.Write([]byte(global.LabelSelector))
+		h.Write([]byte(cfg.Shared.LabelSelector))
 		leaderElectionID = fmt.Sprintf("%x.cloud.sap", h.Sum(nil))
 	}
 
@@ -335,7 +297,7 @@ func main() {
 	if err = (&controller.HypervisorController{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr, cfg.Shared); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Hypervisor")
 		os.Exit(1)
 	}
@@ -351,7 +313,7 @@ func main() {
 	if err = (&eviction.EvictionReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(mgr, cfg.Eviction); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Eviction")
 		os.Exit(1)
 	}
@@ -375,17 +337,15 @@ func main() {
 	if err = (&controller.NodeCertificateController{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr, certificateNamespace, certificateIssuerName,
-		certificateInterfaceIncludeRegex, certificateInterfaceExcludeRegex); err != nil {
+	}).SetupWithManager(mgr, cfg.Certificate); err != nil {
 		setupLog.Error(err, "unable to create controller", "certificate", "NodeCertificate")
 		os.Exit(1)
 	}
 
 	if err = (&controller.GardenerNodeLifecycleController{
-		Client:            mgr.GetClient(),
-		Scheme:            mgr.GetScheme(),
-		OnboardingTimeout: onboardingTimeout,
-	}).SetupWithManager(mgr, certificateNamespace); err != nil {
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+	}).SetupWithManager(mgr, cfg.Certificate.Namespace, cfg.NodeLifecycle); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Maintenance")
 		os.Exit(1)
 	}
