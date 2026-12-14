@@ -6,6 +6,7 @@ module github.com/cobaltcore-dev/openstack-hypervisor-operator
 go 1.27
 
 require (
+	github.com/alecthomas/kong v1.17.0
 	github.com/cert-manager/cert-manager v1.21.3
 	github.com/go-logr/logr v1.4.4
 	github.com/gophercloud/gophercloud/v2 v2.16.0
