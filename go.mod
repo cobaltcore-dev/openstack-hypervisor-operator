@@ -12,6 +12,7 @@ require (
 	github.com/gophercloud/utils/v2 v2.0.0-20261130144151-10bef8345b5d
 	github.com/onsi/ginkgo/v2 v2.35.0
 	github.com/onsi/gomega v1.44.0
+	github.com/peterbourgon/ff/v4 v4.0.0-beta.1
 	github.com/sapcc/go-api-declarations v1.25.1
 	go.uber.org/zap v1.28.0
 	golang.org/x/sync v0.25.0
