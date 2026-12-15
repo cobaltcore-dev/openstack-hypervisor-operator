@@ -357,7 +357,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&eviction.EvictionReconciler{
+	if err = (&eviction.Controller{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
