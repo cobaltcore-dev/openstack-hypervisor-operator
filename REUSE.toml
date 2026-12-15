@@ -34,6 +34,7 @@ path = [
   "PROJECT",
   "config/**",
   "charts/**",
+  "experiments/config-libraries/**",
   "build/**",
   "applyconfigurations/**",
 ]
