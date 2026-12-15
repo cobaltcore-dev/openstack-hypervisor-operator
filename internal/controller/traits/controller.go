@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package traits
 
 import (
 	"context"
@@ -35,16 +35,17 @@ import (
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
 	apiv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/applyconfigurations/api/v1"
+	controller "github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/openstack"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/utils"
 )
 
 const (
-	customPrefix         = "CUSTOM_"
-	TraitsControllerName = "traits"
+	customPrefix   = "CUSTOM_"
+	ControllerName = "traits"
 )
 
-type TraitsController struct {
+type Controller struct {
 	k8sclient.Client
 	Scheme        *runtime.Scheme
 	serviceClient *gophercloud.ServiceClient
@@ -53,7 +54,7 @@ type TraitsController struct {
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors/status,verbs=get;update;patch
 
-func (tc *TraitsController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (tc *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	hv := &kvmv1.Hypervisor{}
 	if err := tc.Get(ctx, req.NamespacedName, hv); err != nil {
 		// OnboardingReconciler not found errors, could be deleted
@@ -72,10 +73,10 @@ func (tc *TraitsController) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeTraitsUpdated) != nil {
 			err := tc.Status().Apply(ctx,
 				apiv1.Hypervisor(hv.Name).WithStatus(apiv1.HypervisorStatus()),
-				k8sclient.ForceOwnership, k8sclient.FieldOwner(TraitsControllerName))
+				k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName))
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{RequeueAfter: defaultPollTime}, nil
+		return ctrl.Result{RequeueAfter: controller.DefaultPollTime}, nil
 	}
 
 	if hv.Spec.Maintenance == kvmv1.MaintenanceTermination ||
@@ -96,7 +97,10 @@ func (tc *TraitsController) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	statusCustomTraits := customTraitsOf(hv.Status.Traits)
 
-	if slicesEqualUnordered(hv.Spec.CustomTraits, statusCustomTraits) {
+	if slices.Equal(
+		slices.Sorted(slices.Values(hv.Spec.CustomTraits)),
+		slices.Sorted(slices.Values(statusCustomTraits)),
+	) {
 		// Nothing to apply; only ensure the success condition is set,
 		// since it gates the handover phase.
 		if meta.IsStatusConditionTrue(hv.Status.Conditions, kvmv1.ConditionTypeTraitsUpdated) {
@@ -149,7 +153,7 @@ func (tc *TraitsController) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	return ctrl.Result{}, tc.applyTraitsStatus(ctx, hv, targetTraits, getTraitCondition(nil, "Traits successfully updated"))
 }
 
-func (tc *TraitsController) applyTraitsStatus(ctx context.Context, hv *kvmv1.Hypervisor, traits []string, cond metav1.Condition) error {
+func (tc *Controller) applyTraitsStatus(ctx context.Context, hv *kvmv1.Hypervisor, traits []string, cond metav1.Condition) error {
 	statusCfg := apiv1.HypervisorStatus()
 	if c := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeTraitsUpdated); c != nil {
 		statusCfg.WithConditions(utils.ConditionFromStatus(*c))
@@ -165,7 +169,7 @@ func (tc *TraitsController) applyTraitsStatus(ctx context.Context, hv *kvmv1.Hyp
 	}
 	return tc.Status().Apply(ctx,
 		apiv1.Hypervisor(hv.Name).WithStatus(statusCfg),
-		k8sclient.ForceOwnership, k8sclient.FieldOwner(TraitsControllerName))
+		k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName))
 }
 
 // getTraitCondition creates a Condition object for trait updates
@@ -208,15 +212,15 @@ func customTraitsOf(traits []string) []string {
 
 // registerWithManager registers the controller with the Manager without acquiring OpenStack clients.
 // This is useful for testing where clients are injected directly.
-func (tc *TraitsController) registerWithManager(mgr ctrl.Manager) error {
+func (tc *Controller) registerWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		Named(TraitsControllerName).
+		Named(ControllerName).
 		For(&kvmv1.Hypervisor{}).
 		Complete(tc)
 }
 
 // SetupWithManager sets up the controller with the Manager.
-func (tc *TraitsController) SetupWithManager(mgr ctrl.Manager) error {
+func (tc *Controller) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
 	var err error

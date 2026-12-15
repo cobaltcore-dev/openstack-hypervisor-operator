@@ -21,16 +21,16 @@ import "github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/global"
 
 // This should contain constants shared between controllers
 const (
-	labelHypervisor   = "nova.openstack.cloud.sap/virt-driver"
-	testAggregateName = "tenant_filter_tests"
+	LabelHypervisor   = "nova.openstack.cloud.sap/virt-driver"
+	TestAggregateName = "tenant_filter_tests"
 
-	// defaultPollTime is the default requeue interval used while waiting for a
+	// DefaultPollTime is the default requeue interval used while waiting for a
 	// slow external state transition to settle.
-	defaultPollTime = global.DefaultPollTime
-	// taintKeyOffboarding is used as a NoExecute taint. nova-compute and
+	DefaultPollTime = global.DefaultPollTime
+	// TaintKeyOffboarding is used as a NoExecute taint. nova-compute and
 	// neutron agent pods do not tolerate it (the kvm-node-agent and the
 	// signalling pod do), so applying it forces those agents off the node.
-	taintKeyOffboarding = "kvm.cloud.sap/offboarding"
+	TaintKeyOffboarding = "kvm.cloud.sap/offboarding"
 	// MaintenanceLabelKey is the label key applied to Deployments and
 	// PodDisruptionBudgets owned by the maintenance controller.
 	MaintenanceLabelKey = "cobaltcore-maintenance-controller"

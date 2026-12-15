@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package nodecertificate
 
 import (
 	"context"
@@ -37,10 +37,12 @@ import (
 	k8sclient "sigs.k8s.io/controller-runtime/pkg/client"
 	logger "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+
+	controller "github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 )
 
 const (
-	NodeCertificateControllerName = "certificate"
+	ControllerName = "certificate"
 
 	annotationCalicoInterfaces = "projectcalico.org/Interfaces"
 )
@@ -64,7 +66,7 @@ func parseRoutableIP(address string) (netip.Addr, bool) {
 }
 
 // addInterfaceAddresses adds the annotation's interface addresses to ipAddresses, filtered by name; the exclude regex wins.
-func (r *NodeCertificateController) addInterfaceAddresses(ctx context.Context, node *corev1.Node, ipAddresses map[string]bool) {
+func (r *Controller) addInterfaceAddresses(ctx context.Context, node *corev1.Node, ipAddresses map[string]bool) {
 	rawAnnotation := node.Annotations[annotationCalicoInterfaces]
 	if rawAnnotation == "" {
 		return
@@ -92,7 +94,7 @@ func (r *NodeCertificateController) addInterfaceAddresses(ctx context.Context, n
 	}
 }
 
-type NodeCertificateController struct {
+type Controller struct {
 	k8sclient.Client
 	Scheme     *runtime.Scheme
 	namespace  string
@@ -111,7 +113,7 @@ func getSecretAndCertName(name string) (secretName, certName string) {
 }
 
 // ensureCertificate ensures that a certificate exists for the node and its ips
-func (r *NodeCertificateController) ensureCertificate(ctx context.Context, node *corev1.Node, computeHost string) error {
+func (r *Controller) ensureCertificate(ctx context.Context, node *corev1.Node, computeHost string) error {
 	log := logger.FromContext(ctx)
 
 	secretName, certName := getSecretAndCertName(node.Name)
@@ -186,7 +188,7 @@ func (r *NodeCertificateController) ensureCertificate(ctx context.Context, node 
 				WithGroup(cmapi.SchemeGroupVersion.Group)))
 
 	if err := r.Apply(ctx, certApplyCfg,
-		k8sclient.ForceOwnership, k8sclient.FieldOwner(NodeCertificateControllerName)); err != nil {
+		k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName)); err != nil {
 		return err
 	}
 
@@ -199,7 +201,7 @@ func (r *NodeCertificateController) ensureCertificate(ctx context.Context, node 
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
-func (r *NodeCertificateController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logger.FromContext(ctx).WithName(req.Name)
 	ctx = logger.IntoContext(ctx, log)
 
@@ -217,7 +219,7 @@ func (r *NodeCertificateController) Reconcile(ctx context.Context, req ctrl.Requ
 }
 
 // SetupWithManager sets up the controller with the Manager.
-func (r *NodeCertificateController) SetupWithManager(
+func (r *Controller) SetupWithManager(
 	mgr ctrl.Manager, namespace, issuerName, interfaceIncludeRegex, interfaceExcludeRegex string,
 ) error {
 
@@ -245,7 +247,7 @@ func (r *NodeCertificateController) SetupWithManager(
 	novaVirtLabeledPredicate, err := predicate.LabelSelectorPredicate(metav1.LabelSelector{
 		MatchExpressions: []metav1.LabelSelectorRequirement{
 			{
-				Key:      labelHypervisor,
+				Key:      controller.LabelHypervisor,
 				Operator: metav1.LabelSelectorOpExists,
 			},
 		},
@@ -255,7 +257,7 @@ func (r *NodeCertificateController) SetupWithManager(
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
-		Named(NodeCertificateControllerName).
+		Named(ControllerName).
 		For(&corev1.Node{}).
 		WithEventFilter(novaVirtLabeledPredicate).
 		Complete(r)

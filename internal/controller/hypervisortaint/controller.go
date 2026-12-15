@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package hypervisortaint
 
 import (
 	"context"
@@ -31,14 +31,15 @@ import (
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
 	apiv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/applyconfigurations/api/v1"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/utils"
 )
 
 const (
-	HypervisorTaintControllerName = "HypervisorTaint"
+	ControllerName = "HypervisorTaint"
 )
 
-type HypervisorTaintController struct {
+type Controller struct {
 	k8sclient.Client
 	Scheme *runtime.Scheme
 }
@@ -46,7 +47,7 @@ type HypervisorTaintController struct {
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors/status,verbs=get;update;patch
 
-func (r *HypervisorTaintController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	hypervisor := &kvmv1.Hypervisor{
 		Name:   req.Name,
 		Labels: map[string]string{},
@@ -63,7 +64,7 @@ func (r *HypervisorTaintController) Reconcile(ctx context.Context, req ctrl.Requ
 
 	var condStatus metav1.ConditionStatus
 	var reason, message string
-	if HasKubectlManagedFields(&hypervisor.ObjectMeta) {
+	if controller.HasKubectlManagedFields(&hypervisor.ObjectMeta) {
 		condStatus = metav1.ConditionTrue
 		reason = "Kubectl"
 		message = "⚠️"
@@ -96,12 +97,12 @@ func (r *HypervisorTaintController) Reconcile(ctx context.Context, req ctrl.Requ
 
 	return ctrl.Result{}, r.Status().Apply(ctx,
 		apiv1.Hypervisor(hypervisor.Name).WithStatus(statusCfg),
-		k8sclient.ForceOwnership, k8sclient.FieldOwner(HypervisorTaintControllerName))
+		k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName))
 }
 
-func (r *HypervisorTaintController) SetupWithManager(mgr ctrl.Manager) error {
+func (r *Controller) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		Named(HypervisorTaintControllerName).
+		Named(ControllerName).
 		For(&kvmv1.Hypervisor{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Complete(r)
 }

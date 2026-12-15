@@ -15,13 +15,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package aggregates
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -37,15 +38,16 @@ import (
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
 	apiv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/applyconfigurations/api/v1"
+	controller "github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/openstack"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/utils"
 )
 
 const (
-	AggregatesControllerName = "aggregates"
+	ControllerName = "aggregates"
 )
 
-type AggregatesController struct {
+type Controller struct {
 	k8sclient.Client
 	Scheme        *runtime.Scheme
 	computeClient *gophercloud.ServiceClient
@@ -54,7 +56,7 @@ type AggregatesController struct {
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors/status,verbs=get;update;patch
 
-func (ac *AggregatesController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (ac *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	hv := &kvmv1.Hypervisor{}
 	if err := ac.Get(ctx, req.NamespacedName, hv); err != nil {
 		return ctrl.Result{}, k8sclient.IgnoreNotFound(err)
@@ -76,7 +78,10 @@ func (ac *AggregatesController) Reconcile(ctx context.Context, req ctrl.Request)
 
 	var newAggregates []kvmv1.Aggregate
 	aggregatesChanged := false
-	if !slicesEqualUnordered(desiredAggregateNames, currentAggregateNames) {
+	if !slices.Equal(
+		slices.Sorted(slices.Values(desiredAggregateNames)),
+		slices.Sorted(slices.Values(currentAggregateNames)),
+	) {
 		// Apply aggregates to OpenStack and update status
 		aggregates, err := openstack.ApplyAggregates(ctx, ac.computeClient, hv.Name, desiredAggregateNames)
 		if err != nil {
@@ -105,7 +110,7 @@ func (ac *AggregatesController) Reconcile(ctx context.Context, req ctrl.Request)
 
 			if err2 := ac.Status().Apply(ctx,
 				apiv1.Hypervisor(hv.Name).WithStatus(statusCfg),
-				k8sclient.ForceOwnership, k8sclient.FieldOwner(AggregatesControllerName)); err2 != nil {
+				k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName)); err2 != nil {
 				return ctrl.Result{}, errors.Join(err, err2)
 			}
 			return ctrl.Result{}, err
@@ -152,7 +157,7 @@ func (ac *AggregatesController) Reconcile(ctx context.Context, req ctrl.Request)
 
 	if err := ac.Status().Apply(ctx,
 		apiv1.Hypervisor(hv.Name).WithStatus(statusCfg),
-		k8sclient.ForceOwnership, k8sclient.FieldOwner(AggregatesControllerName)); err != nil {
+		k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName)); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -181,7 +186,7 @@ func (ac *AggregatesController) Reconcile(ctx context.Context, req ctrl.Request)
 // based on the hypervisor's current state. The condition status is True only when
 // spec aggregates are being applied. Otherwise, it's False with a reason explaining
 // why different aggregates are applied.
-func (ac *AggregatesController) determineDesiredState(hv *kvmv1.Hypervisor) ([]string, metav1.Condition) {
+func (ac *Controller) determineDesiredState(hv *kvmv1.Hypervisor) ([]string, metav1.Condition) {
 	// If terminating AND evicted, remove from all aggregates
 	// We must wait for eviction to complete before removing aggregates
 	if hv.Spec.Maintenance == kvmv1.MaintenanceTermination ||
@@ -215,7 +220,7 @@ func (ac *AggregatesController) determineDesiredState(hv *kvmv1.Hypervisor) ([]s
 	if onboardingCondition != nil && onboardingCondition.Status == metav1.ConditionTrue {
 		if onboardingCondition.Reason == kvmv1.ConditionReasonInitial || onboardingCondition.Reason == kvmv1.ConditionReasonTesting {
 			zone := hv.Labels[corev1.LabelTopologyZone]
-			return []string{zone, testAggregateName}, metav1.Condition{
+			return []string{zone, controller.TestAggregateName}, metav1.Condition{
 				Type:    kvmv1.ConditionTypeAggregatesUpdated,
 				Status:  metav1.ConditionFalse,
 				Reason:  kvmv1.ConditionReasonTestAggregates,
@@ -229,7 +234,7 @@ func (ac *AggregatesController) determineDesiredState(hv *kvmv1.Hypervisor) ([]s
 			if !meta.IsStatusConditionTrue(hv.Status.Conditions, kvmv1.ConditionTypeTraitsUpdated) {
 				// Traits not yet applied — keep test aggregates and signal we're waiting
 				zone := hv.Labels[corev1.LabelTopologyZone]
-				return []string{zone, testAggregateName}, metav1.Condition{
+				return []string{zone, controller.TestAggregateName}, metav1.Condition{
 					Type:    kvmv1.ConditionTypeAggregatesUpdated,
 					Status:  metav1.ConditionFalse,
 					Reason:  kvmv1.ConditionReasonWaitingForTraits,
@@ -254,41 +259,17 @@ func (ac *AggregatesController) determineDesiredState(hv *kvmv1.Hypervisor) ([]s
 	}
 }
 
-// slicesEqualUnordered compares two string slices without considering order.
-// Returns true if both slices contain the same elements, regardless of order.
-func slicesEqualUnordered(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-
-	// Create a map to count occurrences in slice a
-	counts := make(map[string]int)
-	for _, s := range a {
-		counts[s]++
-	}
-
-	// Verify all elements in b exist in a with correct counts
-	for _, s := range b {
-		counts[s]--
-		if counts[s] < 0 {
-			return false
-		}
-	}
-
-	return true
-}
-
 // registerWithManager registers the controller with the Manager without acquiring OpenStack clients.
 // This is useful for testing where clients are injected directly.
-func (ac *AggregatesController) registerWithManager(mgr ctrl.Manager) error {
+func (ac *Controller) registerWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		Named(AggregatesControllerName).
+		Named(ControllerName).
 		For(&kvmv1.Hypervisor{}, builder.WithPredicates(utils.LifecycleEnabledPredicate)).
 		Complete(ac)
 }
 
 // SetupWithManager sets up the controller with the Manager.
-func (ac *AggregatesController) SetupWithManager(mgr ctrl.Manager) error {
+func (ac *Controller) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
 	var err error

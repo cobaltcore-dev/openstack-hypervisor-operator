@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package traits
 
 import (
 	"fmt"
@@ -33,7 +33,7 @@ import (
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
 )
 
-var _ = Describe("TraitsController", func() {
+var _ = Describe("Traits Controller", func() {
 	const (
 		TraitsBody = `
 {
@@ -55,7 +55,7 @@ var _ = Describe("TraitsController", func() {
 	)
 
 	var (
-		traitsController *TraitsController
+		traitsController *Controller
 		fakeServer       testhelper.FakeServer
 		hypervisorName   = types.NamespacedName{Name: "hv-test"}
 	)
@@ -70,8 +70,8 @@ var _ = Describe("TraitsController", func() {
 			Fail("Unhandled request to fake server: " + r.Method + " " + r.URL.Path)
 		})
 
-		By("Creating the TraitsController")
-		traitsController = &TraitsController{
+		By("Creating the Traits Controller")
+		traitsController = &Controller{
 			Client:        k8sClient,
 			Scheme:        k8sClient.Scheme(),
 			serviceClient: client.ServiceClient(fakeServer),
@@ -418,7 +418,7 @@ var _ = Describe("TraitsController", func() {
 			Expect(updated.Status.Traits).NotTo(BeEmpty())
 			Expect(meta.IsStatusConditionTrue(updated.Status.Conditions, kvmv1.ConditionTypeTraitsUpdated)).To(BeTrue())
 
-			By("Clearing the ServiceID as the OnboardingController does on offboarding")
+			By("Clearing the ServiceID as onboarding.Controller does on offboarding")
 			updated.Status.ServiceID = ""
 			Expect(k8sClient.Status().Update(ctx, updated)).To(Succeed())
 

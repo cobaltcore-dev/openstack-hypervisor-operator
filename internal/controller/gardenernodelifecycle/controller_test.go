@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package gardenernodelifecycle
 
 import (
 	"fmt"
@@ -36,19 +36,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
+	controllerpkg "github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 )
 
 var _ = Describe("Gardener Maintenance Controller", func() {
 	const nodeName = "node-test"
 	var (
-		controller      *GardenerNodeLifecycleController
+		controller      *Controller
 		name            = types.NamespacedName{Name: nodeName}
 		reconcileReq    = ctrl.Request{NamespacedName: name}
 		maintenanceName = types.NamespacedName{Name: fmt.Sprintf("maint-%v", nodeName), Namespace: "kube-system"}
 	)
 
 	BeforeEach(func(ctx SpecContext) {
-		controller = &GardenerNodeLifecycleController{
+		controller = &Controller{
 			Client: k8sClient,
 			Scheme: k8sClient.Scheme(),
 		}
@@ -237,7 +238,7 @@ var _ = Describe("Gardener Maintenance Controller", func() {
 		findOffboardingTaint := func(node *corev1.Node) *corev1.Taint {
 			for i := range node.Spec.Taints {
 				t := &node.Spec.Taints[i]
-				if t.Key == taintKeyOffboarding && t.Effect == corev1.TaintEffectNoExecute {
+				if t.Key == controllerpkg.TaintKeyOffboarding && t.Effect == corev1.TaintEffectNoExecute {
 					return t
 				}
 			}
@@ -268,7 +269,7 @@ var _ = Describe("Gardener Maintenance Controller", func() {
 				Expect(k8sClient.Get(ctx, name, node)).To(Succeed())
 				taint := findOffboardingTaint(node)
 				Expect(taint).NotTo(BeNil())
-				Expect(taint.Key).To(Equal(taintKeyOffboarding))
+				Expect(taint.Key).To(Equal(controllerpkg.TaintKeyOffboarding))
 				Expect(taint.Effect).To(Equal(corev1.TaintEffectNoExecute))
 			})
 
@@ -283,7 +284,7 @@ var _ = Describe("Gardener Maintenance Controller", func() {
 
 				count := 0
 				for _, t := range node.Spec.Taints {
-					if t.Key == taintKeyOffboarding {
+					if t.Key == controllerpkg.TaintKeyOffboarding {
 						count++
 					}
 				}
@@ -322,7 +323,7 @@ var _ = Describe("Gardener Maintenance Controller", func() {
 				node := &corev1.Node{}
 				Expect(k8sClient.Get(ctx, name, node)).To(Succeed())
 				node.Spec.Taints = append(node.Spec.Taints,
-					corev1.Taint{Key: taintKeyOffboarding, Effect: corev1.TaintEffectNoExecute},
+					corev1.Taint{Key: controllerpkg.TaintKeyOffboarding, Effect: corev1.TaintEffectNoExecute},
 				)
 				Expect(k8sClient.Update(ctx, node)).To(Succeed())
 			})
