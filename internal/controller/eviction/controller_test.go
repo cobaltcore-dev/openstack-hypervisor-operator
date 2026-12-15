@@ -135,7 +135,7 @@ var _ = Describe("Eviction Controller", func() {
 	)
 
 	var (
-		evictionReconciler *EvictionReconciler
+		evictionController *Controller
 		typeNamespacedName = types.NamespacedName{
 			Name:      resourceName,
 			Namespace: namespaceName,
@@ -170,8 +170,8 @@ var _ = Describe("Eviction Controller", func() {
 		By("Setting default placement usages")
 		placementUsagesBody = `{"usages": {}}`
 
-		By("Creating the EvictionReconciler")
-		evictionReconciler = &EvictionReconciler{
+		By("Creating the Eviction Controller")
+		evictionController = &Controller{
 			Client:          k8sClient,
 			Scheme:          k8sClient.Scheme(),
 			computeClient:   client.ServiceClient(fakeServer),
@@ -188,9 +188,9 @@ var _ = Describe("Eviction Controller", func() {
 			}
 		} else {
 			By("Cleanup the specific resource instance Eviction")
-			Expect(evictionReconciler).NotTo(BeNil())
+			Expect(evictionController).NotTo(BeNil())
 			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-			_, err := evictionReconciler.Reconcile(ctx, reconcileRequest)
+			_, err := evictionController.Reconcile(ctx, reconcileRequest)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(k8sClient.Get(ctx, typeNamespacedName, resource)).Should(HaveOccurred())
 		}
@@ -343,7 +343,7 @@ var _ = Describe("Eviction Controller", func() {
 
 					for i, expectation := range expectations {
 						By(fmt.Sprintf("Reconciliation step %d", i+1))
-						result, err := evictionReconciler.Reconcile(ctx, reconcileRequest)
+						result, err := evictionController.Reconcile(ctx, reconcileRequest)
 						Expect(result).To(Equal(ctrl.Result{}))
 						Expect(err).NotTo(HaveOccurred())
 
@@ -378,7 +378,7 @@ var _ = Describe("Eviction Controller", func() {
 
 				It("should succeed the reconciliation", func(ctx SpecContext) {
 					By("First reconciliation should set eviction to running")
-					_, err := evictionReconciler.Reconcile(ctx, reconcileRequest)
+					_, err := evictionController.Reconcile(ctx, reconcileRequest)
 					Expect(err).NotTo(HaveOccurred())
 
 					resource := &kvmv1.Eviction{}
@@ -394,7 +394,7 @@ var _ = Describe("Eviction Controller", func() {
 
 					By("Additional reconciliations should complete the eviction")
 					for range 3 {
-						_, err = evictionReconciler.Reconcile(ctx, reconcileRequest)
+						_, err = evictionController.Reconcile(ctx, reconcileRequest)
 						Expect(err).NotTo(HaveOccurred())
 					}
 
@@ -439,7 +439,7 @@ var _ = Describe("Eviction Controller", func() {
 				It("keeps the eviction running until placement is clear", func(ctx SpecContext) {
 					By("Reconciling until placement blocks completion")
 					Eventually(func(g Gomega) {
-						_, err := evictionReconciler.Reconcile(ctx, reconcileRequest)
+						_, err := evictionController.Reconcile(ctx, reconcileRequest)
 						g.Expect(err).NotTo(HaveOccurred())
 
 						resource := &kvmv1.Eviction{}
@@ -455,7 +455,7 @@ var _ = Describe("Eviction Controller", func() {
 
 					By("Reconciling until the eviction completes")
 					Eventually(func(g Gomega) {
-						_, err := evictionReconciler.Reconcile(ctx, reconcileRequest)
+						_, err := evictionController.Reconcile(ctx, reconcileRequest)
 						g.Expect(err).NotTo(HaveOccurred())
 
 						resource := &kvmv1.Eviction{}
@@ -480,7 +480,7 @@ var _ = Describe("Eviction Controller", func() {
 
 				It("should fail reconciliation", func(ctx SpecContext) {
 					for range 3 {
-						_, err := evictionReconciler.Reconcile(ctx, reconcileRequest)
+						_, err := evictionController.Reconcile(ctx, reconcileRequest)
 						Expect(err).NotTo(HaveOccurred())
 					}
 
@@ -610,7 +610,7 @@ var _ = Describe("Eviction Controller", func() {
 					// Reconcile no longer returns an error for an ERROR-state VM
 					// (it's recorded on the condition and retried via RequeueAfter),
 					// so no error is expected here.
-					_, reconcileErr := evictionReconciler.Reconcile(ctx, reconcileRequest)
+					_, reconcileErr := evictionController.Reconcile(ctx, reconcileRequest)
 					Expect(reconcileErr).NotTo(HaveOccurred())
 					Expect(k8sClient.Get(ctx, typeNamespacedName, resource)).To(Succeed())
 
@@ -649,7 +649,7 @@ var _ = Describe("Eviction Controller", func() {
 				)))
 
 				By("Subsequent reconciliations keep retrying the errored VM without surfacing a reconcile error")
-				result, err := evictionReconciler.Reconcile(ctx, reconcileRequest)
+				result, err := evictionController.Reconcile(ctx, reconcileRequest)
 				// An ERROR-state instance is an expected, recoverable condition:
 				// the controller records it on the MigratingInstance condition and
 				// retries via RequeueAfter, rather than returning a reconcile error
@@ -742,7 +742,7 @@ var _ = Describe("Eviction Controller", func() {
 				resource := &kvmv1.Eviction{}
 
 				By("First pass triggers exactly the limit (3) migrations")
-				_, err := evictionReconciler.Reconcile(ctx, reconcileRequest)
+				_, err := evictionController.Reconcile(ctx, reconcileRequest)
 				Expect(err).NotTo(HaveOccurred())
 				started := 0
 				for _, c := range migrateCalls {
@@ -757,7 +757,7 @@ var _ = Describe("Eviction Controller", func() {
 						break
 					}
 					Expect(inFlight(resource.Status.OutstandingInstances)).To(BeNumerically("<=", 3))
-					_, err := evictionReconciler.Reconcile(ctx, reconcileRequest)
+					_, err := evictionController.Reconcile(ctx, reconcileRequest)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(k8sClient.Get(ctx, typeNamespacedName, resource)).To(Succeed())
 				}
@@ -853,7 +853,7 @@ var _ = Describe("Eviction Controller", func() {
 					if len(resource.Status.OutstandingInstances) == 0 {
 						break
 					}
-					_, err := evictionReconciler.Reconcile(ctx, reconcileRequest)
+					_, err := evictionController.Reconcile(ctx, reconcileRequest)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(concurrentlyTriggered()).To(BeNumerically("<=", 2),
 						"in-flight migrations must never exceed the limit")
@@ -888,7 +888,7 @@ var _ = Describe("Eviction Controller", func() {
 				resource := &kvmv1.Eviction{}
 
 				By("First pass triggers only ONE migration despite the higher global default")
-				_, err := evictionReconciler.Reconcile(ctx, reconcileRequest)
+				_, err := evictionController.Reconcile(ctx, reconcileRequest)
 				Expect(err).NotTo(HaveOccurred())
 				started := 0
 				for _, c := range migrateCalls {
@@ -903,7 +903,7 @@ var _ = Describe("Eviction Controller", func() {
 						break
 					}
 					Expect(inFlight(resource.Status.OutstandingInstances)).To(BeNumerically("<=", 1))
-					_, err := evictionReconciler.Reconcile(ctx, reconcileRequest)
+					_, err := evictionController.Reconcile(ctx, reconcileRequest)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(k8sClient.Get(ctx, typeNamespacedName, resource)).To(Succeed())
 				}

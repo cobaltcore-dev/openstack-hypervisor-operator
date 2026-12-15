@@ -43,8 +43,8 @@ import (
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/utils"
 )
 
-// EvictionReconciler reconciles a Eviction object
-type EvictionReconciler struct {
+// Controller reconciles an Eviction object
+type Controller struct {
 	client.Client
 	Scheme          *runtime.Scheme
 	computeClient   *gophercloud.ServiceClient
@@ -52,7 +52,7 @@ type EvictionReconciler struct {
 }
 
 const (
-	EvictionControllerName = "eviction"
+	ControllerName = "eviction"
 )
 
 // candidate is an instance eligible to start migrating this pass, along with
@@ -126,10 +126,10 @@ func evictionStatusCfg(eviction *kvmv1.Eviction) *apiv1.EvictionStatusApplyConfi
 
 // applyStatus applies the eviction status via SSA with this controller as the
 // field owner.
-func (r *EvictionReconciler) applyStatus(ctx context.Context, name string, cfg *apiv1.EvictionStatusApplyConfiguration) error {
+func (r *Controller) applyStatus(ctx context.Context, name string, cfg *apiv1.EvictionStatusApplyConfiguration) error {
 	return r.Status().Apply(ctx,
 		apiv1.Eviction(name).WithStatus(cfg),
-		client.ForceOwnership, client.FieldOwner(EvictionControllerName))
+		client.ForceOwnership, client.FieldOwner(ControllerName))
 }
 
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=evictions,verbs=get;list;watch;create;update;patch;delete
@@ -139,7 +139,7 @@ func (r *EvictionReconciler) applyStatus(ctx context.Context, name string, cfg *
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
-func (r *EvictionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	eviction := &kvmv1.Eviction{}
 	if err := r.Get(ctx, req.NamespacedName, eviction); err != nil {
 		// ignore not found errors, could be deleted
@@ -193,7 +193,7 @@ func (r *EvictionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	return ctrl.Result{}, nil
 }
 
-func (r *EvictionReconciler) handleRunning(ctx context.Context, eviction *kvmv1.Eviction, hypervisor *kvmv1.Hypervisor) (ctrl.Result, error) {
+func (r *Controller) handleRunning(ctx context.Context, eviction *kvmv1.Eviction, hypervisor *kvmv1.Hypervisor) (ctrl.Result, error) {
 	if !meta.IsStatusConditionTrue(eviction.Status.Conditions, kvmv1.ConditionTypePreflight) {
 		// Ensure the hypervisor is disabled and we have the preflight condition
 		return r.handlePreflight(ctx, eviction, hypervisor)
@@ -242,7 +242,7 @@ func (r *EvictionReconciler) handleRunning(ctx context.Context, eviction *kvmv1.
 	return ctrl.Result{}, r.applyStatus(ctx, eviction.Name, statusCfg)
 }
 
-func (r *EvictionReconciler) handlePreflight(ctx context.Context, eviction *kvmv1.Eviction, hv *kvmv1.Hypervisor) (ctrl.Result, error) {
+func (r *Controller) handlePreflight(ctx context.Context, eviction *kvmv1.Eviction, hv *kvmv1.Hypervisor) (ctrl.Result, error) {
 	expectHypervisor := hv.Status.HypervisorID != "" && hv.Status.ServiceID != "" // The hypervisor has been registered
 
 	// If the hypervisor should exist, then we need to ensure it is disabled before we start evicting
@@ -324,7 +324,7 @@ func (r *EvictionReconciler) handlePreflight(ctx context.Context, eviction *kvmv
 // gone (NotFound), recording a success condition. Returns true if the error was
 // a NotFound and was handled, false otherwise (caller should treat the original
 // error as a real failure).
-func (r *EvictionReconciler) removeGone(statusCfg *apiv1.EvictionStatusApplyConfiguration, uuid string, err error) bool {
+func (r *Controller) removeGone(statusCfg *apiv1.EvictionStatusApplyConfiguration, uuid string, err error) bool {
 	if !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
 		return false
 	}
@@ -338,7 +338,7 @@ func (r *EvictionReconciler) removeGone(statusCfg *apiv1.EvictionStatusApplyConf
 // transient (MIGRATING/RESIZE) and terminating instances are counted as busy,
 // and fresh migrations are started only while there is spare concurrency. With
 // limit == 1 the behavior is equivalent to the historical one-at-a-time drain.
-func (r *EvictionReconciler) evictNext(ctx context.Context, eviction *kvmv1.Eviction, limit int) (ctrl.Result, error) {
+func (r *Controller) evictNext(ctx context.Context, eviction *kvmv1.Eviction, limit int) (ctrl.Result, error) {
 	if limit < 1 {
 		limit = 1
 	}
@@ -517,7 +517,7 @@ func (r *EvictionReconciler) evictNext(ctx context.Context, eviction *kvmv1.Evic
 // outstanding - an earlier ERROR instance moved to the back of the queue means
 // the eviction is not actually clean yet. The condition is only allowed to flip
 // to Succeeded once the whole eviction completes (OutstandingInstances empty).
-func (r *EvictionReconciler) setMigrationSucceeded(statusCfg *apiv1.EvictionStatusApplyConfiguration, msg string) {
+func (r *Controller) setMigrationSucceeded(statusCfg *apiv1.EvictionStatusApplyConfiguration, msg string) {
 	if len(statusCfg.OutstandingInstances) > 0 {
 		for _, c := range statusCfg.Conditions {
 			if c.Type != nil && *c.Type == kvmv1.ConditionTypeMigration &&
@@ -535,7 +535,7 @@ func (r *EvictionReconciler) setMigrationSucceeded(statusCfg *apiv1.EvictionStat
 			WithMessage(msg))
 }
 
-func (r *EvictionReconciler) liveMigrate(ctx context.Context, uuid string, eviction *kvmv1.Eviction) error {
+func (r *Controller) liveMigrate(ctx context.Context, uuid string, eviction *kvmv1.Eviction) error {
 	log := logger.FromContext(ctx)
 
 	liveMigrateOpts := servers.LiveMigrateOpts{
@@ -551,7 +551,7 @@ func (r *EvictionReconciler) liveMigrate(ctx context.Context, uuid string, evict
 	return nil
 }
 
-func (r *EvictionReconciler) coldMigrate(ctx context.Context, uuid string, eviction *kvmv1.Eviction) error {
+func (r *Controller) coldMigrate(ctx context.Context, uuid string, eviction *kvmv1.Eviction) error {
 	log := logger.FromContext(ctx)
 
 	res := servers.Migrate(ctx, r.computeClient, uuid)
@@ -565,15 +565,15 @@ func (r *EvictionReconciler) coldMigrate(ctx context.Context, uuid string, evict
 
 // registerWithManager registers the controller with the Manager without acquiring OpenStack clients.
 // This is useful for testing where clients are injected directly.
-func (r *EvictionReconciler) registerWithManager(mgr ctrl.Manager) error {
+func (r *Controller) registerWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		Named(EvictionControllerName).
+		Named(ControllerName).
 		For(&kvmv1.Eviction{}).
 		Complete(r)
 }
 
 // SetupWithManager sets up the controller with the Manager.
-func (r *EvictionReconciler) SetupWithManager(mgr ctrl.Manager) error {
+func (r *Controller) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
 	var err error
