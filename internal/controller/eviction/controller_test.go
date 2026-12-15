@@ -683,7 +683,7 @@ var _ = Describe("Eviction Controller", func() {
 			// seedVMs seeds the eviction with n ACTIVE VMs already past preflight,
 			// and installs the per-VM mock. A VM that has received a migrate call
 			// reports a different host on the next GET, so it leaves the queue.
-			seedVMs := func(ctx SpecContext, n int) []string {
+			seedVMs := func(ctx SpecContext, n int) {
 				migrateCalls = map[string]int{}
 				ids := make([]string, n)
 				for i := range ids {
@@ -719,7 +719,6 @@ var _ = Describe("Eviction Controller", func() {
 					migrateCalls[r.PathValue("server_id")]++
 					w.WriteHeader(http.StatusAccepted)
 				})
-				return ids
 			}
 
 			// inFlight counts VMs that have been told to migrate but have not yet
