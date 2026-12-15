@@ -345,7 +345,7 @@ func main() {
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Hypervisor")
+		setupLog.Error(err, "unable to create controller", "controller", hypervisor.ControllerName)
 		os.Exit(1)
 	}
 
@@ -361,7 +361,7 @@ func main() {
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Eviction")
+		setupLog.Error(err, "unable to create controller", "controller", eviction.ControllerName)
 		os.Exit(1)
 	}
 
@@ -369,7 +369,7 @@ func main() {
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "HypervisorOffboarding")
+		setupLog.Error(err, "unable to create controller", "controller", offboarding.ControllerName)
 		os.Exit(1)
 	}
 
@@ -377,7 +377,7 @@ func main() {
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Onboarding")
+		setupLog.Error(err, "unable to create controller", "controller", onboarding.ControllerName)
 		os.Exit(1)
 	}
 
@@ -386,7 +386,7 @@ func main() {
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr, certificateNamespace, certificateIssuerName,
 		certificateInterfaceIncludeRegex, certificateInterfaceExcludeRegex); err != nil {
-		setupLog.Error(err, "unable to create controller", "certificate", "NodeCertificate")
+		setupLog.Error(err, "unable to create controller", "controller", nodecertificate.ControllerName)
 		os.Exit(1)
 	}
 
@@ -395,7 +395,7 @@ func main() {
 		Scheme:            mgr.GetScheme(),
 		OnboardingTimeout: onboardingTimeout,
 	}).SetupWithManager(mgr, certificateNamespace); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Maintenance")
+		setupLog.Error(err, "unable to create controller", "controller", gardenernodelifecycle.ControllerName)
 		os.Exit(1)
 	}
 
@@ -403,7 +403,7 @@ func main() {
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Traits")
+		setupLog.Error(err, "unable to create controller", "controller", traits.ControllerName)
 		os.Exit(1)
 	}
 
@@ -411,7 +411,7 @@ func main() {
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Aggregates")
+		setupLog.Error(err, "unable to create controller", "controller", aggregates.ControllerName)
 		os.Exit(1)
 	}
 
