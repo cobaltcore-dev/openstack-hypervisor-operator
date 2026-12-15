@@ -89,6 +89,8 @@ var _ = Describe("TraitsController", func() {
 		DeferCleanup(func(ctx SpecContext) {
 			Expect(k8sClient.Delete(ctx, hypervisor)).To(Succeed())
 		})
+		hypervisor.Status.ServiceID = "service-1234"
+		Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
 	})
 
 	Context("Reconcile after onboarding before decommissioning", func() {
@@ -375,7 +377,7 @@ var _ = Describe("TraitsController", func() {
 		})
 	})
 
-	Context("Reconcile after the HypervisorID was cleared on offboarding", func() {
+	Context("Reconcile after the ServiceID was cleared on offboarding", func() {
 		BeforeEach(func(ctx SpecContext) {
 			// Mock resourceproviders.GetTraits
 			fakeServer.Mux.HandleFunc("GET /resource_providers/1234/traits", func(w http.ResponseWriter, r *http.Request) {
@@ -404,7 +406,7 @@ var _ = Describe("TraitsController", func() {
 			Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
 		})
 
-		It("should prune the traits state once the HypervisorID is cleared", func(ctx SpecContext) {
+		It("should prune the traits state once the ServiceID is cleared", func(ctx SpecContext) {
 			req := ctrl.Request{NamespacedName: hypervisorName}
 
 			By("Applying the traits through the controller")
@@ -416,14 +418,15 @@ var _ = Describe("TraitsController", func() {
 			Expect(updated.Status.Traits).NotTo(BeEmpty())
 			Expect(meta.IsStatusConditionTrue(updated.Status.Conditions, kvmv1.ConditionTypeTraitsUpdated)).To(BeTrue())
 
-			By("Clearing the HypervisorID as the OnboardingController does on offboarding")
-			updated.Status.HypervisorID = ""
+			By("Clearing the ServiceID as the OnboardingController does on offboarding")
+			updated.Status.ServiceID = ""
 			Expect(k8sClient.Status().Update(ctx, updated)).To(Succeed())
 
 			_, err = traitsController.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(traitsController.Client.Get(ctx, hypervisorName, updated)).To(Succeed())
+			Expect(updated.Status.HypervisorID).To(Equal("1234"))
 			Expect(updated.Status.Traits).To(BeEmpty())
 			Expect(meta.FindStatusCondition(updated.Status.Conditions, kvmv1.ConditionTypeTraitsUpdated)).To(BeNil())
 		})

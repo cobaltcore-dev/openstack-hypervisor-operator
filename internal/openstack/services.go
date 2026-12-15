@@ -25,7 +25,13 @@ limitations under the License.
 package openstack
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
 	"github.com/gophercloud/gophercloud/v2"
+	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/hypervisors"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/services"
 )
 
@@ -44,4 +50,84 @@ type UpdateServiceOpts struct {
 // ToServiceUpdateMap formats an UpdateServiceOpts structure into a request body.
 func (opts UpdateServiceOpts) ToServiceUpdateMap() (map[string]any, error) {
 	return gophercloud.BuildRequestBody(opts, "")
+}
+
+// CurrentServiceID resolves the compute service that Nova currently
+// associates with the hypervisor. The hypervisor show response resolves the
+// service by host, so this stays correct even while compute_nodes.service_id
+// catches up after a service was recreated.
+func CurrentServiceID(ctx context.Context, sc *gophercloud.ServiceClient, hypervisorID string) (string, error) {
+	if hypervisorID == "" {
+		return "", errors.New("cannot resolve the compute service without a hypervisor ID")
+	}
+
+	hv, err := hypervisors.Get(ctx, sc, hypervisorID).Extract()
+	if err != nil {
+		return "", err
+	}
+	if hv.Service.ID == "" {
+		return "", fmt.Errorf("hypervisor %s has no compute service", hypervisorID)
+	}
+	return hv.Service.ID, nil
+}
+
+// UpdateService updates the compute service identified by serviceID. If
+// serviceID is empty or stale, it resolves the current service via
+// hypervisorID and retries once.
+func UpdateService(ctx context.Context, sc *gophercloud.ServiceClient, serviceID, hypervisorID string, opts services.UpdateOptsBuilder) (*services.Service, error) {
+	id := serviceID
+	if id == "" {
+		var err error
+		if id, err = CurrentServiceID(ctx, sc, hypervisorID); err != nil {
+			return nil, err
+		}
+	}
+
+	svc, err := services.Update(ctx, sc, id, opts).Extract()
+	if !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+		return svc, err
+	}
+
+	currentID, lookupErr := CurrentServiceID(ctx, sc, hypervisorID)
+	if lookupErr != nil {
+		return nil, lookupErr
+	}
+	if currentID == id {
+		return svc, err
+	}
+	return services.Update(ctx, sc, currentID, opts).Extract()
+}
+
+// DeleteService deletes the compute service identified by serviceID. If
+// serviceID is empty or stale, it resolves the current service via
+// hypervisorID and retries once. An already absent service is not an error.
+func DeleteService(ctx context.Context, sc *gophercloud.ServiceClient, serviceID, hypervisorID string) error {
+	id := serviceID
+	if id == "" {
+		var err error
+		if id, err = CurrentServiceID(ctx, sc, hypervisorID); err != nil {
+			return ignoreNotFound(err)
+		}
+	}
+
+	err := services.Delete(ctx, sc, id).ExtractErr()
+	if !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+		return err
+	}
+
+	currentID, lookupErr := CurrentServiceID(ctx, sc, hypervisorID)
+	if lookupErr != nil {
+		return ignoreNotFound(lookupErr)
+	}
+	if currentID == id {
+		return nil
+	}
+	return ignoreNotFound(services.Delete(ctx, sc, currentID).ExtractErr())
+}
+
+func ignoreNotFound(err error) error {
+	if gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+		return nil
+	}
+	return err
 }
