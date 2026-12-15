@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package gardenernodelifecycle
 
 import (
 	"context"
@@ -44,9 +44,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 )
 
-type GardenerNodeLifecycleController struct {
+type Controller struct {
 	k8sclient.Client
 	Scheme    *runtime.Scheme
 	namespace string
@@ -58,9 +59,9 @@ type GardenerNodeLifecycleController struct {
 }
 
 const (
-	labelCriticalComponent    = "node.gardener.cloud/critical-component"
-	valueReasonTerminating    = "terminating"
-	MaintenanceControllerName = "maintenance"
+	labelCriticalComponent = "node.gardener.cloud/critical-component"
+	valueReasonTerminating = "terminating"
+	ControllerName         = "maintenance"
 )
 
 // The counter-side in gardener is here:
@@ -70,7 +71,7 @@ const (
 // +kubebuilder:rbac:groups="apps",resources=deployments,verbs=create;delete;get;list;patch;update;watch
 // +kubebuilder:rbac:groups="policy",resources=poddisruptionbudgets,verbs=create;delete;get;list;patch;update;watch
 
-func (r *GardenerNodeLifecycleController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logger.FromContext(ctx).WithName(req.Name)
 	ctx = logger.IntoContext(ctx, log)
 
@@ -166,9 +167,9 @@ func (r *GardenerNodeLifecycleController) Reconcile(ctx context.Context, req ctr
 
 // ensureOffboardingTaint adds the offboarding NoExecute taint if not already
 // present. Returns true when a patch was issued (caller should return early).
-func (r *GardenerNodeLifecycleController) ensureOffboardingTaint(ctx context.Context, node *corev1.Node) (bool, error) {
+func (r *Controller) ensureOffboardingTaint(ctx context.Context, node *corev1.Node) (bool, error) {
 	for _, t := range node.Spec.Taints {
-		if t.Key == taintKeyOffboarding && t.Effect == corev1.TaintEffectNoExecute {
+		if t.Key == controller.TaintKeyOffboarding && t.Effect == corev1.TaintEffectNoExecute {
 			return false, nil
 		}
 	}
@@ -176,25 +177,25 @@ func (r *GardenerNodeLifecycleController) ensureOffboardingTaint(ctx context.Con
 	log := logger.FromContext(ctx)
 	log.Info("Adding offboarding taint to node",
 		"node", node.Name,
-		"taint", taintKeyOffboarding,
+		"taint", controller.TaintKeyOffboarding,
 		"effect", corev1.TaintEffectNoExecute)
 
 	// StrategicMergeFrom merges taints by key, preserving concurrent additions.
 	patch := k8sclient.StrategicMergeFrom(node.DeepCopy())
 	node.Spec.Taints = append(node.Spec.Taints, corev1.Taint{
-		Key:    taintKeyOffboarding,
+		Key:    controller.TaintKeyOffboarding,
 		Effect: corev1.TaintEffectNoExecute,
 	})
-	return true, r.Patch(ctx, node, patch, k8sclient.FieldOwner(MaintenanceControllerName))
+	return true, r.Patch(ctx, node, patch, k8sclient.FieldOwner(ControllerName))
 }
 
 // removeOffboardingTaint removes the offboarding NoExecute taint once neither
 // termination nor auto maintenance is active, so the agents can return.
 // Returns true when a patch was issued (caller should return early).
-func (r *GardenerNodeLifecycleController) removeOffboardingTaint(ctx context.Context, node *corev1.Node) (bool, error) {
+func (r *Controller) removeOffboardingTaint(ctx context.Context, node *corev1.Node) (bool, error) {
 	taints := make([]corev1.Taint, 0, len(node.Spec.Taints))
 	for _, taint := range node.Spec.Taints {
-		if taint.Key != taintKeyOffboarding || taint.Effect != corev1.TaintEffectNoExecute {
+		if taint.Key != controller.TaintKeyOffboarding || taint.Effect != corev1.TaintEffectNoExecute {
 			taints = append(taints, taint)
 		}
 	}
@@ -205,15 +206,15 @@ func (r *GardenerNodeLifecycleController) removeOffboardingTaint(ctx context.Con
 	log := logger.FromContext(ctx)
 	log.Info("Removing offboarding taint from node",
 		"node", node.Name,
-		"taint", taintKeyOffboarding,
+		"taint", controller.TaintKeyOffboarding,
 		"effect", corev1.TaintEffectNoExecute)
 
 	patch := k8sclient.StrategicMergeFrom(node.DeepCopy())
 	node.Spec.Taints = taints
-	return true, r.Patch(ctx, node, patch, k8sclient.FieldOwner(MaintenanceControllerName))
+	return true, r.Patch(ctx, node, patch, k8sclient.FieldOwner(ControllerName))
 }
 
-func (r *GardenerNodeLifecycleController) ensureBlockingPodDisruptionBudget(ctx context.Context, node *corev1.Node, minAvailable int32) error {
+func (r *Controller) ensureBlockingPodDisruptionBudget(ctx context.Context, node *corev1.Node, minAvailable int32) error {
 	name := nameForNode(node)
 	nodeLabels := labelsForNode(node)
 	gvk, err := apiutil.GVKForObject(node, r.Scheme)
@@ -221,14 +222,14 @@ func (r *GardenerNodeLifecycleController) ensureBlockingPodDisruptionBudget(ctx 
 		return err
 	}
 
-	podDisruptionBudget := policyv1ac.PodDisruptionBudget(name, MaintenanceNamespace).
+	podDisruptionBudget := policyv1ac.PodDisruptionBudget(name, controller.MaintenanceNamespace).
 		WithLabels(nodeLabels).
-		WithOwnerReferences(OwnerReference(node, &gvk)).
+		WithOwnerReferences(controller.OwnerReference(node, &gvk)).
 		WithSpec(policyv1ac.PodDisruptionBudgetSpec().
 			WithMinAvailable(intstr.FromInt32(minAvailable)).
 			WithSelector(v1.LabelSelector().WithMatchLabels(nodeLabels)))
 
-	return r.Apply(ctx, podDisruptionBudget, k8sclient.FieldOwner(MaintenanceControllerName))
+	return r.Apply(ctx, podDisruptionBudget, k8sclient.FieldOwner(ControllerName))
 }
 
 func nameForNode(node *corev1.Node) string {
@@ -237,11 +238,11 @@ func nameForNode(node *corev1.Node) string {
 
 func labelsForNode(node *corev1.Node) map[string]string {
 	return map[string]string{
-		MaintenanceLabelKey: nameForNode(node),
+		controller.MaintenanceLabelKey: nameForNode(node),
 	}
 }
 
-func (r *GardenerNodeLifecycleController) ensureSignallingDeployment(ctx context.Context, node *corev1.Node, scale int32, ready bool) error {
+func (r *Controller) ensureSignallingDeployment(ctx context.Context, node *corev1.Node, scale int32, ready bool) error {
 	name := nameForNode(node)
 	labels := labelsForNode(node)
 
@@ -260,8 +261,8 @@ func (r *GardenerNodeLifecycleController) ensureSignallingDeployment(ctx context
 		return err
 	}
 
-	deployment := apps1ac.Deployment(name, MaintenanceNamespace).
-		WithOwnerReferences(OwnerReference(node, &gvk)).
+	deployment := apps1ac.Deployment(name, controller.MaintenanceNamespace).
+		WithOwnerReferences(controller.OwnerReference(node, &gvk)).
 		WithLabels(labels).
 		WithSpec(apps1ac.DeploymentSpec().
 			WithReplicas(scale).
@@ -299,11 +300,11 @@ func (r *GardenerNodeLifecycleController) ensureSignallingDeployment(ctx context
 								WithFailureThreshold(1).
 								WithSuccessThreshold(1))))))
 
-	return r.Apply(ctx, deployment, k8sclient.FieldOwner(MaintenanceControllerName))
+	return r.Apply(ctx, deployment, k8sclient.FieldOwner(ControllerName))
 }
 
 // SetupWithManager sets up the controller with the Manager.
-func (r *GardenerNodeLifecycleController) SetupWithManager(mgr ctrl.Manager, namespace string) error {
+func (r *Controller) SetupWithManager(mgr ctrl.Manager, namespace string) error {
 	ctx := context.Background()
 	_ = logger.FromContext(ctx)
 	r.namespace = namespace
@@ -317,7 +318,7 @@ func (r *GardenerNodeLifecycleController) SetupWithManager(mgr ctrl.Manager, nam
 	)
 
 	return ctrl.NewControllerManagedBy(mgr).
-		Named(MaintenanceControllerName).
+		Named(ControllerName).
 		For(&corev1.Node{}).
 		Watches(&kvmv1.Hypervisor{}, hypervisorToNode,
 			builder.WithPredicates(hypervisorRelevantChange),

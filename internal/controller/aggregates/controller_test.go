@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package aggregates
 
 import (
 	"fmt"
@@ -32,9 +32,10 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
+	controller "github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 )
 
-var _ = Describe("AggregatesController", func() {
+var _ = Describe("Aggregates Controller", func() {
 	const (
 		EOF                    = "EOF"
 		AggregateListBodyEmpty = `
@@ -93,7 +94,7 @@ var _ = Describe("AggregatesController", func() {
 	)
 
 	var (
-		aggregatesController *AggregatesController
+		aggregatesController *Controller
 		fakeServer           testhelper.FakeServer
 		hypervisorName       = types.NamespacedName{Name: "hv-test"}
 		reconcileRequest     = ctrl.Request{NamespacedName: hypervisorName}
@@ -140,8 +141,8 @@ var _ = Describe("AggregatesController", func() {
 		hypervisor.Status.ServiceID = "test-service-id"
 		Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
 
-		By("Creating the AggregatesController")
-		aggregatesController = &AggregatesController{
+		By("Creating the Aggregates Controller")
+		aggregatesController = &Controller{
 			Client:        k8sClient,
 			Scheme:        k8sClient.Scheme(),
 			computeClient: client.ServiceClient(fakeServer),
@@ -225,7 +226,7 @@ var _ = Describe("AggregatesController", func() {
 					aggregateUUIDs[i] = agg.UUID
 				}
 
-				Expect(aggregateNames).To(ConsistOf("zone-a", testAggregateName))
+				Expect(aggregateNames).To(ConsistOf("zone-a", controller.TestAggregateName))
 				Expect(aggregateUUIDs).To(ConsistOf("uuid-zone-a", "uuid-test"))
 
 				// During onboarding with test aggregate, condition should be False with TestAggregates reason
@@ -304,7 +305,7 @@ var _ = Describe("AggregatesController", func() {
 					aggregateNames[i] = agg.Name
 				}
 
-				Expect(aggregateNames).To(ConsistOf("zone-a", testAggregateName))
+				Expect(aggregateNames).To(ConsistOf("zone-a", controller.TestAggregateName))
 				Expect(meta.IsStatusConditionFalse(updated.Status.Conditions, kvmv1.ConditionTypeAggregatesUpdated)).To(BeTrue())
 				cond := meta.FindStatusCondition(updated.Status.Conditions, kvmv1.ConditionTypeAggregatesUpdated)
 				Expect(cond).NotTo(BeNil())

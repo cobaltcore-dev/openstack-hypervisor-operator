@@ -54,8 +54,17 @@ import (
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/aggregates"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/eviction"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/gardenernodelifecycle"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/hypervisor"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/hypervisormaintenance"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/hypervisortaint"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/nodecertificate"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/offboarding"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/onboarding"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/ready"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/traits"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/global"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/logger"
 
@@ -332,7 +341,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&controller.HypervisorController{
+	if err = (&hypervisor.Controller{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
@@ -340,11 +349,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&controller.HypervisorMaintenanceController{
+	if err = (&hypervisormaintenance.Controller{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", controller.HypervisorMaintenanceControllerName)
+		setupLog.Error(err, "unable to create controller", "controller", hypervisormaintenance.ControllerName)
 		os.Exit(1)
 	}
 
@@ -356,7 +365,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&controller.HypervisorOffboardingReconciler{
+	if err = (&offboarding.Controller{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
@@ -364,7 +373,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&controller.OnboardingController{
+	if err = (&onboarding.Controller{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
@@ -372,7 +381,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&controller.NodeCertificateController{
+	if err = (&nodecertificate.Controller{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr, certificateNamespace, certificateIssuerName,
@@ -381,7 +390,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&controller.GardenerNodeLifecycleController{
+	if err = (&gardenernodelifecycle.Controller{
 		Client:            mgr.GetClient(),
 		Scheme:            mgr.GetScheme(),
 		OnboardingTimeout: onboardingTimeout,
@@ -390,7 +399,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&controller.TraitsController{
+	if err = (&traits.Controller{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
@@ -398,7 +407,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&controller.AggregatesController{
+	if err = (&aggregates.Controller{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
@@ -406,11 +415,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&controller.HypervisorTaintController{
+	if err = (&hypervisortaint.Controller{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", controller.HypervisorTaintControllerName)
+		setupLog.Error(err, "unable to create controller", "controller", hypervisortaint.ControllerName)
 		os.Exit(1)
 	}
 

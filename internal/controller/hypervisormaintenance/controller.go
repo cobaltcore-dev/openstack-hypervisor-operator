@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package hypervisormaintenance
 
 // This controller only takes care of enabling or disabling the compute
 // service depending on the hypervisor spec Maintenance field
@@ -39,19 +39,20 @@ import (
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
 	apiv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/applyconfigurations/api/v1"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/openstack"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/utils"
 )
 
 const (
-	HypervisorMaintenanceControllerName = "HypervisorMaintenance"
+	ControllerName = "HypervisorMaintenance"
 
 	// settleRequeueInterval is the interval at which the controller re-checks
 	// incoming migrations when they haven't settled yet.
 	settleRequeueInterval = 10 * time.Second
 )
 
-type HypervisorMaintenanceController struct {
+type Controller struct {
 	k8sclient.Client
 	Scheme        *runtime.Scheme
 	computeClient *gophercloud.ServiceClient
@@ -60,7 +61,7 @@ type HypervisorMaintenanceController struct {
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=evictions,verbs=get;list;watch;create;update;patch;delete
-func (hec *HypervisorMaintenanceController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (hec *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	hv := &kvmv1.Hypervisor{}
 	if err := hec.Get(ctx, req.NamespacedName, hv); err != nil {
 		return ctrl.Result{}, k8sclient.IgnoreNotFound(err)
@@ -82,14 +83,14 @@ func (hec *HypervisorMaintenanceController) Reconcile(ctx context.Context, req c
 		retainStatusCondition(statusCfg, hv.Status.Conditions, kvmv1.ConditionTypeIncomingMigrationsSettled)
 		applyErr := hec.Status().Apply(ctx,
 			apiv1.Hypervisor(hv.Name).WithStatus(statusCfg),
-			k8sclient.ForceOwnership, k8sclient.FieldOwner(HypervisorMaintenanceControllerName))
+			k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName))
 		return ctrl.Result{}, errors.Join(err, applyErr)
 	}
 
 	requeue, err := hec.reconcileEviction(ctx, hv, statusCfg)
 	applyErr := hec.Status().Apply(ctx,
 		apiv1.Hypervisor(hv.Name).WithStatus(statusCfg),
-		k8sclient.ForceOwnership, k8sclient.FieldOwner(HypervisorMaintenanceControllerName))
+		k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName))
 	if err != nil || applyErr != nil {
 		return ctrl.Result{}, errors.Join(err, applyErr)
 	}
@@ -112,7 +113,7 @@ func retainStatusCondition(statusCfg *apiv1.HypervisorStatusApplyConfiguration, 
 
 // reconcileComputeService enables/disables the nova-compute service based on
 // hv.Spec.Maintenance and sets the HypervisorDisabled condition on statusCfg.
-func (hec *HypervisorMaintenanceController) reconcileComputeService(ctx context.Context, hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration) error {
+func (hec *Controller) reconcileComputeService(ctx context.Context, hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration) error {
 	log := logger.FromContext(ctx)
 	serviceId := hv.Status.ServiceID
 
@@ -188,7 +189,7 @@ func (hec *HypervisorMaintenanceController) reconcileComputeService(ctx context.
 // and ConditionTypeIncomingMigrationsSettled conditions plus the Evicted scalar on
 // statusCfg. When eviction should be removed, the condition entries are filtered out
 // so SSA prunes them.
-func (hec *HypervisorMaintenanceController) reconcileEviction(ctx context.Context, hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration) (requeue bool, err error) {
+func (hec *Controller) reconcileEviction(ctx context.Context, hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration) (requeue bool, err error) {
 	eviction := &kvmv1.Eviction{
 		Name: hv.Name,
 	}
@@ -316,7 +317,7 @@ func (hec *HypervisorMaintenanceController) reconcileEviction(ctx context.Contex
 // aborts those that can be aborted, and reports whether the host is settled.
 // It sets the IncomingMigrationsSettled condition on statusCfg.
 // Returns true if settled (no incoming migrations), false otherwise.
-func (hec *HypervisorMaintenanceController) settleIncomingMigrations(ctx context.Context, hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration) (bool, error) {
+func (hec *Controller) settleIncomingMigrations(ctx context.Context, hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration) (bool, error) {
 	log := logger.FromContext(ctx)
 
 	aborted, waiting, err := openstack.SettleIncomingMigrations(ctx, hec.computeClient, hv.Name)
@@ -371,12 +372,12 @@ func (hec *HypervisorMaintenanceController) settleIncomingMigrations(ctx context
 	return true, nil
 }
 
-func (hec *HypervisorMaintenanceController) ensureEviction(ctx context.Context, eviction *kvmv1.Eviction, hypervisor *kvmv1.Hypervisor) (metav1.ConditionStatus, error) {
+func (hec *Controller) ensureEviction(ctx context.Context, eviction *kvmv1.Eviction, hypervisor *kvmv1.Hypervisor) (metav1.ConditionStatus, error) {
 	log := logger.FromContext(ctx)
 
 	// Build labels to transport from hypervisor (e.g. label-selector, if set)
 	evictionLabels := make(map[string]string)
-	for _, label := range transferLabels {
+	for _, label := range controller.TransferLabels {
 		if v, ok := hypervisor.Labels[label]; ok {
 			evictionLabels[label] = v
 		}
@@ -399,7 +400,7 @@ func (hec *HypervisorMaintenanceController) ensureEviction(ctx context.Context, 
 
 	log.Info("Applying eviction", "name", eviction.Name)
 	if err := hec.Apply(ctx, evictionApplyCfg,
-		k8sclient.ForceOwnership, k8sclient.FieldOwner(HypervisorMaintenanceControllerName)); err != nil {
+		k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName)); err != nil {
 		return metav1.ConditionUnknown, fmt.Errorf("failed to apply eviction due to %w", err)
 	}
 
@@ -417,16 +418,16 @@ func (hec *HypervisorMaintenanceController) ensureEviction(ctx context.Context, 
 
 // registerWithManager registers the controller with the Manager without acquiring OpenStack clients.
 // This is useful for testing where clients are injected directly.
-func (hec *HypervisorMaintenanceController) registerWithManager(mgr ctrl.Manager) error {
+func (hec *Controller) registerWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		Named(HypervisorMaintenanceControllerName).
+		Named(ControllerName).
 		For(&kvmv1.Hypervisor{}).
 		Owns(&kvmv1.Eviction{}). // trigger Reconcile whenever an Own-ed eviction is created/updated/deleted
 		Complete(hec)
 }
 
 // SetupWithManager sets up the controller with the Manager.
-func (hec *HypervisorMaintenanceController) SetupWithManager(mgr ctrl.Manager) error {
+func (hec *Controller) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
 	var err error

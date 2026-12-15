@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package hypervisor
 
 import (
 	"cmp"
@@ -45,6 +45,7 @@ import (
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
 	apiv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/applyconfigurations/api/v1"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/global"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/utils"
 )
@@ -60,27 +61,13 @@ func hypervisorIDFromHostname(hostname string) string {
 }
 
 const (
-	labelLifecycleMode       = "cobaltcore.cloud.sap/node-hypervisor-lifecycle"
-	annotationAggregates     = "nova.openstack.cloud.sap/aggregates"
-	annotationCustomTraits   = "nova.openstack.cloud.sap/custom-traits"
-	HypervisorControllerName = "hypervisor"
+	labelLifecycleMode     = "cobaltcore.cloud.sap/node-hypervisor-lifecycle"
+	annotationAggregates   = "nova.openstack.cloud.sap/aggregates"
+	annotationCustomTraits = "nova.openstack.cloud.sap/custom-traits"
+	ControllerName         = "hypervisor"
 )
 
-var defaultTransferLabels = []string{
-	corev1.LabelHostname,
-	"kubernetes.metal.cloud.sap/bb",
-	"kubernetes.metal.cloud.sap/cluster",
-	"kubernetes.metal.cloud.sap/name",
-	"kubernetes.metal.cloud.sap/type",
-	"worker.garden.sapcloud.io/group",
-	"worker.gardener.cloud/pool",
-	corev1.LabelTopologyRegion,
-	corev1.LabelTopologyZone,
-}
-
-var transferLabels = append([]string{}, defaultTransferLabels...)
-
-type HypervisorController struct {
+type Controller struct {
 	k8sclient.Client
 	Scheme *runtime.Scheme
 }
@@ -91,7 +78,7 @@ type HypervisorController struct {
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors/status,verbs=get;update;patch
 
-func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (hv *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logger.FromContext(ctx).WithName(req.Name)
 
 	node := &corev1.Node{}
@@ -126,7 +113,7 @@ func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request)
 		syncLabelsAndAnnotations(nodeLabels, hypervisor, node)
 		if !equality.Semantic.DeepEqual(hypervisor, specBase) {
 			if err := hv.Patch(ctx, hypervisor, k8sclient.MergeFromWithOptions(specBase,
-				k8sclient.MergeFromWithOptimisticLock{}), k8sclient.FieldOwner(HypervisorControllerName)); err != nil {
+				k8sclient.MergeFromWithOptimisticLock{}), k8sclient.FieldOwner(ControllerName)); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -152,7 +139,7 @@ func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 		// update terminating condition — fired by either the legacy gardener
 		// node condition or the node's deletion timestamp (gardener's future path)
-		nodeTerminationCondition := FindNodeStatusCondition(node.Status.Conditions, "Terminating")
+		nodeTerminationCondition := controller.FindNodeStatusCondition(node.Status.Conditions, "Terminating")
 		if (nodeTerminationCondition != nil && nodeTerminationCondition.Status == corev1.ConditionTrue) ||
 			!node.DeletionTimestamp.IsZero() {
 			utils.SetApplyConfigurationStatusCondition(&statusCfg.Conditions,
@@ -187,14 +174,14 @@ func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request)
 						WithMessage(cond.Message))
 				if cond.Status == metav1.ConditionFalse {
 					// No pod watch — rely on periodic requeue.
-					statusRequeueAfter = defaultPollTime
+					statusRequeueAfter = controller.DefaultPollTime
 				}
 			}
 		}
 
 		if err := hv.Status().Apply(ctx,
 			apiv1.Hypervisor(hypervisor.Name).WithStatus(statusCfg),
-			k8sclient.ForceOwnership, k8sclient.FieldOwner(HypervisorControllerName)); err != nil {
+			k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName)); err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -208,7 +195,7 @@ func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, fmt.Errorf("failed setting controller reference: %w", err)
 	}
 
-	if IsNodeConditionPresentAndEqual(node.Status.Conditions, "Terminating", corev1.ConditionTrue) ||
+	if controller.IsNodeConditionPresentAndEqual(node.Status.Conditions, "Terminating", corev1.ConditionTrue) ||
 		!node.DeletionTimestamp.IsZero() {
 		hypervisor.Spec.Maintenance = kvmv1.MaintenanceTermination
 	}
@@ -221,7 +208,7 @@ func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request)
 		WithHypervisorID(hypervisorIDFromHostname(node.Name))
 	if err := hv.Status().Apply(ctx,
 		apiv1.Hypervisor(hypervisor.Name).WithStatus(statusCfg),
-		k8sclient.ForceOwnership, k8sclient.FieldOwner(HypervisorControllerName)); err != nil {
+		k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName)); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -242,11 +229,11 @@ func syncLabelsAndAnnotations(nodeLabels labels.Set, hypervisor *kvmv1.Hyperviso
 	transportAggregatesAndTraits(&node.ObjectMeta, hypervisor)
 }
 
-func (hv *HypervisorController) SetupWithManager(mgr ctrl.Manager) error {
+func (hv *Controller) SetupWithManager(mgr ctrl.Manager) error {
 	novaVirtLabeledPredicate, err := predicate.LabelSelectorPredicate(metav1.LabelSelector{
 		MatchExpressions: []metav1.LabelSelectorRequirement{
 			{
-				Key:      labelHypervisor,
+				Key:      controller.LabelHypervisor,
 				Operator: metav1.LabelSelectorOpExists,
 			},
 		},
@@ -263,17 +250,17 @@ func (hv *HypervisorController) SetupWithManager(mgr ctrl.Manager) error {
 		}
 
 		// Rebuild from immutable defaults to avoid accumulating state across repeated calls
-		transferLabels = append([]string{}, defaultTransferLabels...)
+		controller.TransferLabels = append([]string{}, controller.DefaultTransferLabels...)
 		for _, requirement := range requirements {
 			key := requirement.Key()
-			if !slices.Contains(transferLabels, key) {
-				transferLabels = append(transferLabels, key)
+			if !slices.Contains(controller.TransferLabels, key) {
+				controller.TransferLabels = append(controller.TransferLabels, key)
 			}
 		}
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
-		Named(HypervisorControllerName).
+		Named(ControllerName).
 		For(&corev1.Node{}).
 		WithEventFilter(novaVirtLabeledPredicate).
 		Complete(hv)
@@ -321,7 +308,7 @@ func transportLabels(source, destination *metav1.ObjectMeta) {
 		destination.Labels = make(map[string]string)
 	}
 	// transfer labels
-	for _, transferLabel := range transferLabels {
+	for _, transferLabel := range controller.TransferLabels {
 		if label, ok := source.Labels[transferLabel]; ok {
 			destination.Labels[transferLabel] = label
 		}
@@ -333,7 +320,7 @@ func transportLabels(source, destination *metav1.ObjectMeta) {
 // before it, no agents have been evicted yet.
 func nodeHasOffboardingTaint(node *corev1.Node) bool {
 	for _, t := range node.Spec.Taints {
-		if t.Key == taintKeyOffboarding && t.Effect == corev1.TaintEffectNoExecute {
+		if t.Key == controller.TaintKeyOffboarding && t.Effect == corev1.TaintEffectNoExecute {
 			return true
 		}
 	}
@@ -342,9 +329,9 @@ func nodeHasOffboardingTaint(node *corev1.Node) bool {
 
 // computeAgentPodsEvictedCondition checks whether pods that would be evicted
 // by the offboarding taint are still running. Only call once Evicting=False.
-func (hv *HypervisorController) computeAgentPodsEvictedCondition(ctx context.Context, log logr.Logger, nodeName string) (metav1.Condition, error) {
+func (hv *Controller) computeAgentPodsEvictedCondition(ctx context.Context, log logr.Logger, nodeName string) (metav1.Condition, error) {
 	offboardingTaint := corev1.Taint{
-		Key:    taintKeyOffboarding,
+		Key:    controller.TaintKeyOffboarding,
 		Effect: corev1.TaintEffectNoExecute,
 	}
 

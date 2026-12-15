@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package hypervisor
 
 import (
 	"fmt"
@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/global"
 )
 
@@ -51,13 +52,13 @@ var _ = Describe("Hypervisor Controller", func() {
 		terminatingReason = "ScaleDown"
 	)
 	var (
-		hypervisorController *HypervisorController
+		hypervisorController *Controller
 		resource             *corev1.Node
 		hypervisorName       = types.NamespacedName{Name: resourceName}
 	)
 
 	BeforeEach(func(ctx SpecContext) {
-		hypervisorController = &HypervisorController{
+		hypervisorController = &Controller{
 			Client: k8sClient,
 			Scheme: k8sClient.Scheme(),
 		}
@@ -157,7 +158,7 @@ var _ = Describe("Hypervisor Controller", func() {
 				if labeledResource.Annotations == nil {
 					labeledResource.Annotations = map[string]string{}
 				}
-				labeledResource.Annotations[annotationAggregates] = testAggregateName
+				labeledResource.Annotations[annotationAggregates] = controller.TestAggregateName
 				Expect(k8sClient.Patch(ctx, labeledResource, client.Merge)).To(Succeed())
 
 				_, err := hypervisorController.Reconcile(ctx, ctrl.Request{
@@ -170,7 +171,7 @@ var _ = Describe("Hypervisor Controller", func() {
 				// Get the Hypervisor resource again
 				hypervisor := &kvmv1.Hypervisor{}
 				Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
-				Expect(hypervisor.Spec.Aggregates).To(ContainElements(topologyZone, testAggregateName))
+				Expect(hypervisor.Spec.Aggregates).To(ContainElements(topologyZone, controller.TestAggregateName))
 			})
 		})
 
@@ -548,7 +549,7 @@ var _ = Describe("Hypervisor Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resource.Name}, node)).To(Succeed())
 			base := node.DeepCopy()
 			node.Spec.Taints = append(node.Spec.Taints, corev1.Taint{
-				Key:    taintKeyOffboarding,
+				Key:    controller.TaintKeyOffboarding,
 				Effect: corev1.TaintEffectNoExecute,
 			})
 			Expect(k8sClient.Patch(ctx, node, client.MergeFrom(base))).To(Succeed())
@@ -558,7 +559,7 @@ var _ = Describe("Hypervisor Controller", func() {
 					base := fresh.DeepCopy()
 					taints := fresh.Spec.Taints[:0]
 					for _, t := range fresh.Spec.Taints {
-						if t.Key != taintKeyOffboarding {
+						if t.Key != controller.TaintKeyOffboarding {
 							taints = append(taints, t)
 						}
 					}
@@ -594,7 +595,7 @@ var _ = Describe("Hypervisor Controller", func() {
 		When("only pods that tolerate the offboarding taint are running", func() {
 			BeforeEach(func(ctx SpecContext) {
 				createPod(ctx, "tolerator", agentNamespace, corev1.PodRunning, corev1.Toleration{
-					Key:      taintKeyOffboarding,
+					Key:      controller.TaintKeyOffboarding,
 					Operator: corev1.TolerationOpExists,
 					Effect:   corev1.TaintEffectNoExecute,
 				})
@@ -631,7 +632,7 @@ var _ = Describe("Hypervisor Controller", func() {
 					Name: resource.Name,
 				})
 				Expect(err).NotTo(HaveOccurred())
-				Expect(result.RequeueAfter).To(Equal(defaultPollTime))
+				Expect(result.RequeueAfter).To(Equal(controller.DefaultPollTime))
 
 				hypervisor := &kvmv1.Hypervisor{}
 				Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
@@ -669,7 +670,7 @@ var _ = Describe("Hypervisor Controller", func() {
 					Name: resource.Name,
 				})
 				Expect(err).NotTo(HaveOccurred())
-				Expect(result.RequeueAfter).To(Equal(defaultPollTime))
+				Expect(result.RequeueAfter).To(Equal(controller.DefaultPollTime))
 
 				hypervisor := &kvmv1.Hypervisor{}
 				Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())
@@ -717,7 +718,7 @@ var _ = Describe("Hypervisor Controller", func() {
 					Name: resource.Name,
 				})
 				Expect(err).NotTo(HaveOccurred())
-				Expect(result.RequeueAfter).To(Equal(defaultPollTime),
+				Expect(result.RequeueAfter).To(Equal(controller.DefaultPollTime),
 					"AgentPodsEvicted=False must still drive a periodic requeue")
 
 				hypervisor := &kvmv1.Hypervisor{}
@@ -759,7 +760,7 @@ var _ = Describe("Hypervisor Controller", func() {
 					Name: resource.Name,
 				})
 				Expect(err).NotTo(HaveOccurred())
-				Expect(result.RequeueAfter).To(Equal(defaultPollTime))
+				Expect(result.RequeueAfter).To(Equal(controller.DefaultPollTime))
 
 				hypervisor := &kvmv1.Hypervisor{}
 				Expect(k8sClient.Get(ctx, hypervisorName, hypervisor)).To(Succeed())

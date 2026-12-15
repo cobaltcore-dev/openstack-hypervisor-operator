@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package hypervisormaintenance
 
 import (
 	"fmt"
@@ -38,9 +38,9 @@ import (
 	applyv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/applyconfigurations/api/v1"
 )
 
-var _ = Describe("HypervisorMaintenanceController", func() {
+var _ = Describe("Hypervisor Maintenance Controller", func() {
 	var (
-		controller         *HypervisorMaintenanceController
+		controller         *Controller
 		fakeServer         testhelper.FakeServer
 		hypervisorName     = types.NamespacedName{Name: "hv-test"}
 		expectReconcileErr bool
@@ -123,8 +123,8 @@ var _ = Describe("HypervisorMaintenanceController", func() {
 			w.WriteHeader(http.StatusAccepted)
 		})
 
-		By("Creating the HypervisorMaintenanceController")
-		controller = &HypervisorMaintenanceController{
+		By("Creating the Hypervisor Maintenance Controller")
+		controller = &Controller{
 			Client:        k8sClient,
 			Scheme:        k8sClient.Scheme(),
 			computeClient: client.ServiceClient(fakeServer),
@@ -374,7 +374,7 @@ var _ = Describe("HypervisorMaintenanceController", func() {
 					Expect(k8sClient.Status().Apply(ctx,
 						applyv1.Hypervisor(hypervisor.Name).WithStatus(statusCfg),
 						k8sclient.ForceOwnership,
-						k8sclient.FieldOwner(HypervisorMaintenanceControllerName),
+						k8sclient.FieldOwner(ControllerName),
 					)).To(Succeed())
 
 					// Now cancel maintenance.

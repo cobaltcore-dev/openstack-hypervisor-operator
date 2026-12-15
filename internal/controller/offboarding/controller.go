@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package offboarding
 
 import (
 	"context"
@@ -40,10 +40,10 @@ import (
 )
 
 const (
-	OffboardingControllerName = "offboarding"
+	ControllerName = "offboarding"
 )
 
-type HypervisorOffboardingReconciler struct {
+type Controller struct {
 	k8sclient.Client
 	Scheme          *runtime.Scheme
 	computeClient   *gophercloud.ServiceClient
@@ -55,7 +55,7 @@ type HypervisorOffboardingReconciler struct {
 
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors/status,verbs=get;list;watch;update;patch
-func (r *HypervisorOffboardingReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	hostname := req.Name
 	log := logger.FromContext(ctx).WithName(req.Name).WithValues("hostname", hostname)
 	ctx = logger.IntoContext(ctx, log)
@@ -78,7 +78,7 @@ func (r *HypervisorOffboardingReconciler) Reconcile(ctx context.Context, req ctr
 		}
 		return ctrl.Result{}, r.Status().Apply(ctx,
 			apiv1.Hypervisor(hv.Name).WithStatus(apiv1.HypervisorStatus()),
-			k8sclient.ForceOwnership, k8sclient.FieldOwner(OffboardingControllerName))
+			k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName))
 	}
 
 	// Check if offboarding has already started or completed
@@ -127,7 +127,7 @@ func (r *HypervisorOffboardingReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, r.setOffboardingCondition(ctx, hv, msg)
 	}
 
-	// Wait for HypervisorController to populate the stable HypervisorID.
+	// Wait for hypervisor.Controller to populate the stable HypervisorID.
 	if hv.Status.HypervisorID == "" {
 		return ctrl.Result{}, nil
 	}
@@ -146,7 +146,7 @@ func (r *HypervisorOffboardingReconciler) Reconcile(ctx context.Context, req ctr
 
 // cleanupResourceProvider removes the Placement resource provider belonging to
 // the given hypervisor. A missing resource provider is not an error.
-func (r *HypervisorOffboardingReconciler) cleanupResourceProvider(ctx context.Context, hypervisorID string) error {
+func (r *Controller) cleanupResourceProvider(ctx context.Context, hypervisorID string) error {
 	if hypervisorID == "" {
 		return nil
 	}
@@ -163,7 +163,7 @@ func (r *HypervisorOffboardingReconciler) cleanupResourceProvider(ctx context.Co
 	return nil
 }
 
-func (r *HypervisorOffboardingReconciler) applyStatus(ctx context.Context, hv *kvmv1.Hypervisor, cond *k8sacmetav1.ConditionApplyConfiguration) error {
+func (r *Controller) applyStatus(ctx context.Context, hv *kvmv1.Hypervisor, cond *k8sacmetav1.ConditionApplyConfiguration) error {
 	statusCfg := apiv1.HypervisorStatus()
 	if c := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOffboarded); c != nil {
 		statusCfg.WithConditions(utils.ConditionFromStatus(*c))
@@ -171,10 +171,10 @@ func (r *HypervisorOffboardingReconciler) applyStatus(ctx context.Context, hv *k
 	utils.SetApplyConfigurationStatusCondition(&statusCfg.Conditions, *cond)
 	return r.Status().Apply(ctx,
 		apiv1.Hypervisor(hv.Name).WithStatus(statusCfg),
-		k8sclient.ForceOwnership, k8sclient.FieldOwner(OffboardingControllerName))
+		k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName))
 }
 
-func (r *HypervisorOffboardingReconciler) setOffboardingCondition(ctx context.Context, hv *kvmv1.Hypervisor, message string) error {
+func (r *Controller) setOffboardingCondition(ctx context.Context, hv *kvmv1.Hypervisor, message string) error {
 	err := r.applyStatus(ctx, hv, k8sacmetav1.Condition().
 		WithType(kvmv1.ConditionTypeOffboarded).
 		WithStatus(metav1.ConditionFalse).
@@ -186,7 +186,7 @@ func (r *HypervisorOffboardingReconciler) setOffboardingCondition(ctx context.Co
 	return nil
 }
 
-func (r *HypervisorOffboardingReconciler) markOffboarded(ctx context.Context, hv *kvmv1.Hypervisor) error {
+func (r *Controller) markOffboarded(ctx context.Context, hv *kvmv1.Hypervisor) error {
 	err := r.applyStatus(ctx, hv, k8sacmetav1.Condition().
 		WithType(kvmv1.ConditionTypeOffboarded).
 		WithStatus(metav1.ConditionTrue).
@@ -200,15 +200,15 @@ func (r *HypervisorOffboardingReconciler) markOffboarded(ctx context.Context, hv
 
 // registerWithManager registers the controller with the Manager without acquiring OpenStack clients.
 // This is useful for testing where clients are injected directly.
-func (r *HypervisorOffboardingReconciler) registerWithManager(mgr ctrl.Manager) error {
+func (r *Controller) registerWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		Named(OffboardingControllerName).
+		Named(ControllerName).
 		For(&kvmv1.Hypervisor{}).
 		Complete(r)
 }
 
 // SetupWithManager sets up the controller with the Manager.
-func (r *HypervisorOffboardingReconciler) SetupWithManager(mgr ctrl.Manager) error {
+func (r *Controller) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
 	var err error

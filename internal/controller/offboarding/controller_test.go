@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package offboarding
 
 import (
 	"fmt"
@@ -46,7 +46,7 @@ var _ = Describe("Offboarding Controller", func() {
 	)
 
 	var (
-		offboardingReconciler *HypervisorOffboardingReconciler
+		offboardingController *Controller
 		resourceName          = types.NamespacedName{Name: hypervisorName}
 		reconcileReq          = ctrl.Request{NamespacedName: resourceName}
 		fakeServer            testhelper.FakeServer
@@ -68,15 +68,15 @@ var _ = Describe("Offboarding Controller", func() {
 			os.Unsetenv("KVM_HA_SERVICE_URL")
 		})
 
-		By("Creating the HypervisorOffboardingReconciler")
-		offboardingReconciler = &HypervisorOffboardingReconciler{
+		By("Creating the Offboarding Controller")
+		offboardingController = &Controller{
 			Client:          k8sClient,
 			Scheme:          k8sClient.Scheme(),
 			computeClient:   client.ServiceClient(fakeServer),
 			placementClient: client.ServiceClient(fakeServer),
 		}
 
-		By("Creating the namespace for the reconciler")
+		By("Creating the namespace for the controller")
 		ns := &corev1.Namespace{Name: namespaceName}
 		Expect(k8sclient.IgnoreAlreadyExists(k8sClient.Create(ctx, ns))).To(Succeed())
 		DeferCleanup(func(ctx SpecContext) {
@@ -102,7 +102,7 @@ var _ = Describe("Offboarding Controller", func() {
 		Context("When marking the hypervisor terminating", func() {
 			JustBeforeEach(func(ctx SpecContext) {
 				By("Reconciling first to add the finalizer")
-				_, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				_, err := offboardingController.Reconcile(ctx, reconcileReq)
 				Expect(err).NotTo(HaveOccurred())
 
 				By("Marking the hypervisor for termination")
@@ -149,7 +149,7 @@ var _ = Describe("Offboarding Controller", func() {
 						Reason:  "dontcare",
 						Message: "dontcare",
 					})
-					// HypervisorController-side signal that agent pods are gone.
+					// hypervisor.Controller-side signal that agent pods are gone.
 					meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
 						Type:    kvmv1.ConditionTypeAgentPodsEvicted,
 						Status:  metav1.ConditionTrue,
@@ -184,7 +184,7 @@ var _ = Describe("Offboarding Controller", func() {
 				})
 
 				It("should set the hypervisor offboarding condition", func(ctx SpecContext) {
-					_, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+					_, err := offboardingController.Reconcile(ctx, reconcileReq)
 					Expect(err).NotTo(HaveOccurred())
 
 					hypervisor := &kvmv1.Hypervisor{}
@@ -200,7 +200,7 @@ var _ = Describe("Offboarding Controller", func() {
 
 				It("should set the hypervisor offboarded condition", func(ctx SpecContext) {
 					for range 3 {
-						_, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+						_, err := offboardingController.Reconcile(ctx, reconcileReq)
 						Expect(err).NotTo(HaveOccurred())
 					}
 					Expect(deleteServiceCalled).To(Equal(1))
@@ -230,7 +230,7 @@ var _ = Describe("Offboarding Controller", func() {
 					Expect(k8sClient.Status().Update(ctx, hypervisor)).To(Succeed())
 
 					By("Reconciling - offboarding controller will wait for aggregates to be cleared")
-					_, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+					_, err := offboardingController.Reconcile(ctx, reconcileReq)
 					Expect(err).NotTo(HaveOccurred())
 
 					By("Simulating aggregates controller clearing aggregates")
@@ -240,7 +240,7 @@ var _ = Describe("Offboarding Controller", func() {
 
 					By("Reconciling again after aggregates are cleared")
 					for range 3 {
-						_, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+						_, err := offboardingController.Reconcile(ctx, reconcileReq)
 						Expect(err).NotTo(HaveOccurred())
 					}
 
@@ -309,7 +309,7 @@ var _ = Describe("Offboarding Controller", func() {
 
 		It("should offboard the host like termination", func(ctx SpecContext) {
 			for range 3 {
-				_, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				_, err := offboardingController.Reconcile(ctx, reconcileReq)
 				Expect(err).NotTo(HaveOccurred())
 			}
 			Expect(serviceDeletes).To(Equal(1))
@@ -325,7 +325,7 @@ var _ = Describe("Offboarding Controller", func() {
 
 		It("should prune the Offboarded condition once maintenance is unset", func(ctx SpecContext) {
 			for range 3 {
-				_, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				_, err := offboardingController.Reconcile(ctx, reconcileReq)
 				Expect(err).NotTo(HaveOccurred())
 			}
 			hv := &kvmv1.Hypervisor{}
@@ -336,7 +336,7 @@ var _ = Describe("Offboarding Controller", func() {
 			hv.Spec.Maintenance = kvmv1.MaintenanceUnset
 			Expect(k8sClient.Update(ctx, hv)).To(Succeed())
 
-			_, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+			_, err := offboardingController.Reconcile(ctx, reconcileReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(k8sClient.Get(ctx, resourceName, hv)).To(Succeed())
@@ -346,7 +346,7 @@ var _ = Describe("Offboarding Controller", func() {
 
 	Context("Guard Conditions", func() {
 		JustBeforeEach(func(ctx SpecContext) {
-			result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+			result, err := offboardingController.Reconcile(ctx, reconcileReq)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result).To(Equal(ctrl.Result{}))
 		})
@@ -439,7 +439,7 @@ var _ = Describe("Offboarding Controller", func() {
 			})
 
 			It("should set offboarding condition with error", func(ctx SpecContext) {
-				result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				result, err := offboardingController.Reconcile(ctx, reconcileReq)
 				Expect(err).To(HaveOccurred())
 				Expect(result).To(Equal(ctrl.Result{}))
 				sharedOffboardingErrorCheck(ctx, "cannot delete service")
@@ -459,7 +459,7 @@ var _ = Describe("Offboarding Controller", func() {
 			})
 
 			It("should wait for aggregates to be cleared", func(ctx SpecContext) {
-				result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				result, err := offboardingController.Reconcile(ctx, reconcileReq)
 				Expect(err).NotTo(HaveOccurred())
 				// Aggregates are cleared by the aggregates controller, whose changes
 				// are Kubernetes-watched, so no polling requeue is required.
@@ -484,7 +484,7 @@ var _ = Describe("Offboarding Controller", func() {
 
 			It("should wait for the agent pods to be evicted and not delete the compute service", func(ctx SpecContext) {
 				// Any OpenStack call hits the default failing handler.
-				result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				result, err := offboardingController.Reconcile(ctx, reconcileReq)
 				Expect(err).NotTo(HaveOccurred())
 				// Eviction progress is Kubernetes-watched via the AgentPodsEvicted
 				// condition, so no polling requeue is required.
@@ -506,7 +506,7 @@ var _ = Describe("Offboarding Controller", func() {
 			})
 
 			It("should set offboarding condition with error", func(ctx SpecContext) {
-				result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				result, err := offboardingController.Reconcile(ctx, reconcileReq)
 				Expect(err).To(HaveOccurred())
 				Expect(result).To(Equal(ctrl.Result{}))
 				sharedOffboardingErrorCheck(ctx, "cannot get resource provider")
@@ -538,7 +538,7 @@ var _ = Describe("Offboarding Controller", func() {
 			})
 
 			It("should set offboarding condition with error", func(ctx SpecContext) {
-				result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				result, err := offboardingController.Reconcile(ctx, reconcileReq)
 				Expect(err).To(HaveOccurred())
 				Expect(result).To(Equal(ctrl.Result{}))
 				sharedOffboardingErrorCheck(ctx, "cannot clean up resource provider")
@@ -596,14 +596,14 @@ var _ = Describe("Offboarding Controller", func() {
 
 			It("should clean up the resource provider and only then mark the hypervisor offboarded", func(ctx SpecContext) {
 				By("Reconciling while the hypervisor still exists")
-				result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				result, err := offboardingController.Reconcile(ctx, reconcileReq)
 				Expect(err).To(HaveOccurred())
 				Expect(result).To(Equal(ctrl.Result{}))
 				sharedOffboardingErrorCheck(ctx, "cannot clean up resource provider")
 				Expect(deleteRPCalled).To(Equal(1))
 
 				By("Reconciling after the compute service was deleted")
-				result, err = offboardingReconciler.Reconcile(ctx, reconcileReq)
+				result, err = offboardingController.Reconcile(ctx, reconcileReq)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(result).To(Equal(ctrl.Result{}))
 				// The hypervisor no longer exists in Nova, but the resource
@@ -648,7 +648,7 @@ var _ = Describe("Offboarding Controller", func() {
 			})
 
 			It("should mark the hypervisor offboarded without deleting anything", func(ctx SpecContext) {
-				result, err := offboardingReconciler.Reconcile(ctx, reconcileReq)
+				result, err := offboardingController.Reconcile(ctx, reconcileReq)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(result).To(Equal(ctrl.Result{}))
 				Expect(deleteRPCalled).To(BeZero())

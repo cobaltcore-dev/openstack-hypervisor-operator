@@ -15,13 +15,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package onboarding
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -47,6 +48,7 @@ import (
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
 	apiv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/applyconfigurations/api/v1"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/openstack"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/utils"
 )
@@ -57,17 +59,17 @@ var (
 )
 
 const (
-	defaultWaitTime          = 1 * time.Minute
-	smokeTestTimeout         = 5 * time.Minute
-	testProjectName          = "test"
-	testDomainName           = "cc3test"
-	testImageName            = "cirros-kvm"
-	testPrefixName           = "ohooc-"
-	testVolumeType           = "premium"
-	OnboardingControllerName = "onboarding"
+	defaultWaitTime  = 1 * time.Minute
+	smokeTestTimeout = 5 * time.Minute
+	testProjectName  = "test"
+	testDomainName   = "cc3test"
+	testImageName    = "cirros-kvm"
+	testPrefixName   = "ohooc-"
+	testVolumeType   = "premium"
+	ControllerName   = "onboarding"
 )
 
-type OnboardingController struct {
+type Controller struct {
 	k8sclient.Client
 	Scheme            *runtime.Scheme
 	TestFlavorID      string
@@ -80,7 +82,7 @@ type OnboardingController struct {
 	requeueInterval   time.Duration
 }
 
-func (r *OnboardingController) getRequeueInterval() time.Duration {
+func (r *Controller) getRequeueInterval() time.Duration {
 	if r.requeueInterval > 0 {
 		return r.requeueInterval
 	}
@@ -89,7 +91,7 @@ func (r *OnboardingController) getRequeueInterval() time.Duration {
 
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors/status,verbs=get;list;watch;patch
-func (r *OnboardingController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logger.FromContext(ctx).WithName(req.Name)
 	ctx = logger.IntoContext(ctx, log)
 
@@ -113,7 +115,7 @@ func (r *OnboardingController) Reconcile(ctx context.Context, req ctrl.Request) 
 	apply := func() error {
 		return r.Status().Apply(ctx,
 			apiv1.Hypervisor(hv.Name).WithStatus(statusCfg),
-			k8sclient.ForceOwnership, k8sclient.FieldOwner(OnboardingControllerName))
+			k8sclient.ForceOwnership, k8sclient.FieldOwner(ControllerName))
 	}
 
 	// check if lifecycle management is enabled
@@ -148,13 +150,13 @@ func (r *OnboardingController) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	// Wait for offboarding and eviction state to clear after maintenance is unset
 	// before setting Onboarding=True, which would otherwise make
-	// HypervisorMaintenanceController skip clearing Status.Evicted.
+	// hypervisormaintenance.Controller skips clearing Status.Evicted.
 	if meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOffboarded) != nil ||
 		hv.Status.Evicted {
 		return ctrl.Result{}, nil
 	}
 
-	// Wait for HypervisorController to populate the stable HypervisorID.
+	// Wait for hypervisor.Controller to populate the stable HypervisorID.
 	if hv.Status.HypervisorID == "" {
 		return ctrl.Result{}, nil
 	}
@@ -216,7 +218,7 @@ func (r *OnboardingController) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 }
 
-func (r *OnboardingController) abortOnboarding(ctx context.Context, hv *kvmv1.Hypervisor, computeHost, message string, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) error {
+func (r *Controller) abortOnboarding(ctx context.Context, hv *kvmv1.Hypervisor, computeHost, message string, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) error {
 	status := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)
 	// Never onboarded
 	if status == nil {
@@ -255,7 +257,7 @@ func (r *OnboardingController) abortOnboarding(ctx context.Context, hv *kvmv1.Hy
 	return apply()
 }
 
-func (r *OnboardingController) initialOnboarding(ctx context.Context, hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) error {
+func (r *Controller) initialOnboarding(ctx context.Context, hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) error {
 	zone, found := hv.Labels[corev1.LabelTopologyZone]
 	if !found || zone == "" {
 		return fmt.Errorf("cannot find availability-zone label %v on node", corev1.LabelTopologyZone)
@@ -266,8 +268,11 @@ func (r *OnboardingController) initialOnboarding(ctx context.Context, hv *kvmv1.
 	for i, agg := range hv.Status.Aggregates {
 		currentAggregateNames[i] = agg.Name
 	}
-	expectedAggregates := []string{zone, testAggregateName}
-	if !slicesEqualUnordered(currentAggregateNames, expectedAggregates) {
+	expectedAggregates := []string{zone, controller.TestAggregateName}
+	if !slices.Equal(
+		slices.Sorted(slices.Values(currentAggregateNames)),
+		slices.Sorted(slices.Values(expectedAggregates)),
+	) {
 		// Aggregates not yet applied, requeue
 		return errRequeue
 	}
@@ -304,7 +309,7 @@ func (r *OnboardingController) initialOnboarding(ctx context.Context, hv *kvmv1.
 	return apply()
 }
 
-func (r *OnboardingController) smokeTest(ctx context.Context, hv *kvmv1.Hypervisor, host string, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) (ctrl.Result, error) {
+func (r *Controller) smokeTest(ctx context.Context, hv *kvmv1.Hypervisor, host string, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) (ctrl.Result, error) {
 	log := logger.FromContext(ctx)
 	zone := hv.Labels[corev1.LabelTopologyZone]
 	server, err := r.createOrGetTestServer(ctx, zone, host, hv.UID)
@@ -398,7 +403,7 @@ func (r *OnboardingController) smokeTest(ctx context.Context, hv *kvmv1.Hypervis
 	}
 }
 
-func (r *OnboardingController) completeOnboarding(ctx context.Context, host string, hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) (ctrl.Result, error) {
+func (r *Controller) completeOnboarding(ctx context.Context, host string, hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) (ctrl.Result, error) {
 	onboardingCondition := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)
 	if onboardingCondition != nil && onboardingCondition.Reason == kvmv1.ConditionReasonHandover {
 		// We're waiting for aggregates and traits controllers to sync
@@ -445,7 +450,7 @@ func (r *OnboardingController) completeOnboarding(ctx context.Context, host stri
 	return ctrl.Result{}, apply()
 }
 
-func (r *OnboardingController) deleteTestServers(ctx context.Context, host string) error {
+func (r *Controller) deleteTestServers(ctx context.Context, host string) error {
 	log := logger.FromContext(ctx)
 	serverPrefix := fmt.Sprintf("%v-%v", testPrefixName, host)
 
@@ -478,7 +483,7 @@ func (r *OnboardingController) deleteTestServers(ctx context.Context, host strin
 // aborted test server builds. Nova names boot volumes after the instance
 // UUID, so a volume is only deleted when it is unattached and no instance
 // with that ID exists in the project anymore.
-func (r *OnboardingController) deleteOrphanedTestVolumes(ctx context.Context) error {
+func (r *Controller) deleteOrphanedTestVolumes(ctx context.Context) error {
 	log := logger.FromContext(ctx)
 
 	serverPages, err := servers.ListSimple(r.testComputeClient, servers.ListOpts{}).AllPages(ctx)
@@ -525,7 +530,7 @@ func (r *OnboardingController) deleteOrphanedTestVolumes(ctx context.Context) er
 	return errors.Join(errs...)
 }
 
-func (r *OnboardingController) waitForNovaService(hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) (ctrl.Result, error) {
+func (r *Controller) waitForNovaService(hv *kvmv1.Hypervisor, statusCfg *apiv1.HypervisorStatusApplyConfiguration, apply func() error) (ctrl.Result, error) {
 	message := "Waiting for the nova-compute service to report up"
 	status := meta.FindStatusCondition(hv.Status.Conditions, kvmv1.ConditionTypeOnboarding)
 	if status == nil || status.Message != message || (statusCfg.ServiceID != nil && *statusCfg.ServiceID != hv.Status.ServiceID) {
@@ -542,7 +547,7 @@ func (r *OnboardingController) waitForNovaService(hv *kvmv1.Hypervisor, statusCf
 	return ctrl.Result{RequeueAfter: r.getRequeueInterval()}, nil
 }
 
-func (r *OnboardingController) resetNovaIdentity(statusCfg *apiv1.HypervisorStatusApplyConfiguration, message string) {
+func (r *Controller) resetNovaIdentity(statusCfg *apiv1.HypervisorStatusApplyConfiguration, message string) {
 	statusCfg.WithServiceID("")
 	utils.SetApplyConfigurationStatusCondition(&statusCfg.Conditions,
 		*k8sacmetav1.Condition().
@@ -552,7 +557,7 @@ func (r *OnboardingController) resetNovaIdentity(statusCfg *apiv1.HypervisorStat
 			WithMessage(message))
 }
 
-func (r *OnboardingController) createOrGetTestServer(ctx context.Context, zone, computeHost string, nodeUid types.UID) (*servers.Server, error) {
+func (r *Controller) createOrGetTestServer(ctx context.Context, zone, computeHost string, nodeUid types.UID) (*servers.Server, error) {
 	serverPrefix := fmt.Sprintf("%v-%v", testPrefixName, computeHost)
 	serverName := fmt.Sprintf("%v-%v", serverPrefix, nodeUid)
 
@@ -643,7 +648,7 @@ func (r *OnboardingController) createOrGetTestServer(ctx context.Context, zone, 
 	return server, nil
 }
 
-func (r *OnboardingController) findTestNetwork(ctx context.Context) (string, error) {
+func (r *Controller) findTestNetwork(ctx context.Context) (string, error) {
 	falseVal := false
 	networkPages, err := networks.List(r.testNetworkClient, networks.ListOpts{Shared: &falseVal}).AllPages(ctx)
 	if err != nil {
@@ -662,7 +667,7 @@ func (r *OnboardingController) findTestNetwork(ctx context.Context) (string, err
 	return "", errors.New("couldn't find network")
 }
 
-func (r *OnboardingController) findTestImage(ctx context.Context) (string, error) {
+func (r *Controller) findTestImage(ctx context.Context) (string, error) {
 	imagePages, err := images.List(r.testImageClient, images.ListOpts{Name: testImageName}).AllPages(ctx)
 	if err != nil {
 		return "", err
@@ -684,15 +689,15 @@ func (r *OnboardingController) findTestImage(ctx context.Context) (string, error
 
 // registerWithManager registers the controller with the Manager without acquiring OpenStack clients.
 // This is useful for testing where clients are injected directly.
-func (r *OnboardingController) registerWithManager(mgr ctrl.Manager) error {
+func (r *Controller) registerWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		Named(OnboardingControllerName).
+		Named(ControllerName).
 		For(&kvmv1.Hypervisor{}).
 		Complete(r)
 }
 
 // SetupWithManager sets up the controller with the Manager.
-func (r *OnboardingController) SetupWithManager(mgr ctrl.Manager) error {
+func (r *Controller) SetupWithManager(mgr ctrl.Manager) error {
 	if r.TestFlavorID == "" {
 		r.TestFlavorID = "1"
 	}

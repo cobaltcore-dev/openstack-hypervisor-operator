@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package hypervisortaint
 
 import (
 	. "github.com/onsi/ginkgo/v2"
@@ -33,14 +33,14 @@ var _ = Describe("Hypervisor Taint Controller", func() {
 		hypervisorName = "test-hv"
 	)
 	var (
-		controller     *HypervisorTaintController
+		controller     *Controller
 		resource       *kvmv1.Hypervisor
 		namespacedName = types.NamespacedName{Name: hypervisorName}
 		reconcileReq   = ctrl.Request{NamespacedName: namespacedName}
 	)
 
 	BeforeEach(func(ctx SpecContext) {
-		controller = &HypervisorTaintController{
+		controller = &Controller{
 			Client: k8sClient,
 			Scheme: k8sClient.Scheme(),
 		}

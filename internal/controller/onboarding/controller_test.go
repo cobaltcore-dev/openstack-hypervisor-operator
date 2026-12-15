@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package onboarding
 
 import (
 	"fmt"
@@ -36,6 +36,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 )
 
 const (
@@ -176,7 +177,7 @@ var _ = Describe("Onboarding Controller", func() {
 	)
 
 	var (
-		onboardingReconciler *OnboardingController
+		onboardingReconciler *Controller
 		namespacedName       = types.NamespacedName{Name: hypervisorName}
 		fakeServer           testhelper.FakeServer
 		reconcileReq         = ctrl.Request{NamespacedName: namespacedName}
@@ -223,7 +224,7 @@ var _ = Describe("Onboarding Controller", func() {
 			Expect(k8sClient.Delete(ctx, hv)).To(Succeed())
 		})
 
-		onboardingReconciler = &OnboardingController{
+		onboardingReconciler = &Controller{
 			Client:            k8sClient,
 			Scheme:            k8sClient.Scheme(),
 			TestFlavorID:      "1",
@@ -363,7 +364,7 @@ var _ = Describe("Onboarding Controller", func() {
 				Expect(k8sClient.Get(ctx, namespacedName, hv)).To(Succeed())
 				hv.Status.Aggregates = []kvmv1.Aggregate{
 					{Name: availabilityZone, UUID: "uuid-" + availabilityZone},
-					{Name: testAggregateName, UUID: "uuid-" + testAggregateName},
+					{Name: controller.TestAggregateName, UUID: "uuid-" + controller.TestAggregateName},
 				}
 				Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
 
@@ -398,7 +399,7 @@ var _ = Describe("Onboarding Controller", func() {
 
 				hv.Status.Aggregates = []kvmv1.Aggregate{
 					{Name: availabilityZone, UUID: "uuid-" + availabilityZone},
-					{Name: testAggregateName, UUID: "uuid-" + testAggregateName},
+					{Name: controller.TestAggregateName, UUID: "uuid-" + controller.TestAggregateName},
 				}
 				Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
 
@@ -435,7 +436,7 @@ var _ = Describe("Onboarding Controller", func() {
 				})
 				hv.Status.Aggregates = []kvmv1.Aggregate{
 					{Name: availabilityZone, UUID: "uuid-" + availabilityZone},
-					{Name: testAggregateName, UUID: "uuid-" + testAggregateName},
+					{Name: controller.TestAggregateName, UUID: "uuid-" + controller.TestAggregateName},
 				}
 				Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
 
@@ -585,7 +586,7 @@ var _ = Describe("Onboarding Controller", func() {
 				// Simulate aggregates being set by aggregates controller
 				hv.Status.Aggregates = []kvmv1.Aggregate{
 					{Name: availabilityZone, UUID: "uuid-" + availabilityZone},
-					{Name: testAggregateName, UUID: "uuid-" + testAggregateName},
+					{Name: controller.TestAggregateName, UUID: "uuid-" + controller.TestAggregateName},
 				}
 				Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
 			})
@@ -660,7 +661,7 @@ var _ = Describe("Onboarding Controller", func() {
 				// Simulate aggregates being set by aggregates controller
 				hv.Status.Aggregates = []kvmv1.Aggregate{
 					{Name: availabilityZone, UUID: "uuid-" + availabilityZone},
-					{Name: testAggregateName, UUID: "uuid-" + testAggregateName},
+					{Name: controller.TestAggregateName, UUID: "uuid-" + controller.TestAggregateName},
 				}
 				Expect(k8sClient.Status().Update(ctx, hv)).To(Succeed())
 			})

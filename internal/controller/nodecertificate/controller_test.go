@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package nodecertificate
 
 import (
 	"regexp"
@@ -29,10 +29,12 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	controller "github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
 )
 
 var _ = Describe("Node Certificate Controller", func() {
-	var nodeCertificateController *NodeCertificateController
+	var nodeCertificateController *Controller
 	var fakeClient client.Client
 	const (
 		nodeName   = "random-node"
@@ -52,7 +54,7 @@ var _ = Describe("Node Certificate Controller", func() {
 		// cert-manager CRDs out of the box.
 		By("Creating the fake client")
 		fakeClient = fake.NewClientBuilder().WithScheme(scheme).Build()
-		nodeCertificateController = &NodeCertificateController{
+		nodeCertificateController = &Controller{
 			Client:     fakeClient,
 			Scheme:     fakeClient.Scheme(),
 			issuerName: issuerName,
@@ -66,7 +68,7 @@ var _ = Describe("Node Certificate Controller", func() {
 		By("creating the core resource for the Kind Node")
 		resource := &corev1.Node{
 			Name:   nodeName,
-			Labels: map[string]string{labelHypervisor: "test"},
+			Labels: map[string]string{controller.LabelHypervisor: "test"},
 		}
 		Expect(fakeClient.Create(ctx, resource)).To(Succeed())
 
