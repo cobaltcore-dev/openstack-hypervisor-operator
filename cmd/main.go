@@ -54,17 +54,7 @@ import (
 
 	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller"
-	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/aggregates"
-	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/eviction"
-	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/gardenernodelifecycle"
-	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/hypervisor"
-	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/hypervisormaintenance"
-	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/hypervisortaint"
-	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/nodecertificate"
-	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/offboarding"
-	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/onboarding"
-	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/ready"
-	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/traits"
+	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/controller/setup"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/global"
 	"github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/logger"
 
@@ -341,93 +331,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&hypervisor.Controller{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", hypervisor.ControllerName)
-		os.Exit(1)
-	}
-
-	if err = (&hypervisormaintenance.Controller{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", hypervisormaintenance.ControllerName)
-		os.Exit(1)
-	}
-
-	if err = (&eviction.Controller{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", eviction.ControllerName)
-		os.Exit(1)
-	}
-
-	if err = (&offboarding.Controller{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", offboarding.ControllerName)
-		os.Exit(1)
-	}
-
-	if err = (&onboarding.Controller{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", onboarding.ControllerName)
-		os.Exit(1)
-	}
-
-	if err = (&nodecertificate.Controller{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr, certificateNamespace, certificateIssuerName,
-		certificateInterfaceIncludeRegex, certificateInterfaceExcludeRegex); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", nodecertificate.ControllerName)
-		os.Exit(1)
-	}
-
-	if err = (&gardenernodelifecycle.Controller{
-		Client:            mgr.GetClient(),
-		Scheme:            mgr.GetScheme(),
-		OnboardingTimeout: onboardingTimeout,
-	}).SetupWithManager(mgr, certificateNamespace); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", gardenernodelifecycle.ControllerName)
-		os.Exit(1)
-	}
-
-	if err = (&traits.Controller{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", traits.ControllerName)
-		os.Exit(1)
-	}
-
-	if err = (&aggregates.Controller{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", aggregates.ControllerName)
-		os.Exit(1)
-	}
-
-	if err = (&hypervisortaint.Controller{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", hypervisortaint.ControllerName)
-		os.Exit(1)
-	}
-
-	if err = (&ready.Controller{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", ready.ControllerName)
+	if err := setup.Controllers(mgr, setup.Options{
+		CertificateNamespace:             certificateNamespace,
+		CertificateIssuerName:            certificateIssuerName,
+		CertificateInterfaceIncludeRegex: certificateInterfaceIncludeRegex,
+		CertificateInterfaceExcludeRegex: certificateInterfaceExcludeRegex,
+		OnboardingTimeout:                onboardingTimeout,
+	}); err != nil {
+		setupLog.Error(err, "unable to set up controllers")
 		os.Exit(1)
 	}
 

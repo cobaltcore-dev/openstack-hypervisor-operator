@@ -65,21 +65,30 @@ func Bind(client *k8sclient.Client, config **rest.Config) {
 // RunSuite starts envtest, runs the Ginkgo suite, and stops it. addToScheme
 // registers any schemes the package's objects need beyond client-go's.
 func RunSuite(t *testing.T, name string, addToScheme ...func(*kruntime.Scheme) error) {
+	RunSuiteWithCRDs(t, name, nil, addToScheme...)
+}
+
+// RunSuiteWithCRDs is RunSuite with additional CRD directories to install.
+func RunSuiteWithCRDs(t *testing.T, name string, crdPaths []string, addToScheme ...func(*kruntime.Scheme) error) {
 	RegisterFailHandler(Fail)
-	BeforeSuite(func() { start(addToScheme...) })
+	BeforeSuite(func() { start(crdPaths, addToScheme...) })
 	AfterSuite(stop)
 	RunSpecs(t, name)
 }
 
-func start(addToScheme ...func(*kruntime.Scheme) error) {
+func start(extraCRDPaths []string, addToScheme ...func(*kruntime.Scheme) error) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 
 	root, err := moduleRoot()
 	Expect(err).NotTo(HaveOccurred())
 
+	crdPaths := append([]string{
+		filepath.Join(root, "charts", "openstack-hypervisor-operator", "crds"),
+	}, extraCRDPaths...)
+
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join(root, "charts", "openstack-hypervisor-operator", "crds")},
+		CRDDirectoryPaths:     crdPaths,
 		ErrorIfCRDPathMissing: true,
 
 		// Only used when KUBEBUILDER_ASSETS is not set (for example when
